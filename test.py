@@ -449,7 +449,7 @@ def after_restart(m, ok):
     m.send("rm /a/list.txt")
     m.send("rm /a")
     m.send("ls")
-    m.expect(r"big\.bin  models/\nironmind> ")
+    m.expect(r"apps/  big\.bin  etc/  home/  models/  tmp/\nironmind> ")
     ok("files can be moved and deleted")
 
 
@@ -661,10 +661,10 @@ def main():
                 m.send(f"cp /big.bin /copy{i % 4}.bin")
             time.sleep(delay)
             m.stop()
-            # big, copy, up to four numbered copies, and the model. More would mean
-            # that fast input was garbled on the way to the shell.
+            # big, copy, up to four numbered copies, the model and /etc/users. More
+            # would mean that fast input was garbled on the way to the shell.
             count = int(host(disk, "check").split()[0])
-            assert 3 <= count <= 7, host(disk, "ls")
+            assert 4 <= count <= 8, host(disk, "ls")
         ok(f"power cuts while writing damage nothing: {count} files are intact")
 
         blank = os.path.join(folder, "blank.img")
@@ -699,4 +699,5 @@ def main():
     print("ALL PASSED")
 
 
-main()
+if __name__ == "__main__":
+    main()

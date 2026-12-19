@@ -100,6 +100,10 @@ impl Os for Fake {
         if !self.fast {
             return None;
         }
+        // Like the kernel: only folders have a tree under them.
+        if folder != "/" && self.files.get(folder) != Some(&None) {
+            return Some(Err("the parent folder does not exist".into()));
+        }
         let start = folder.trim_end_matches('/').to_string() + "/";
         // Sorted the way a file table is: by the whole path.
         let all = self.files.keys().filter(|p| p.starts_with(&start)).cloned().collect::<Vec<_>>();
@@ -442,7 +446,7 @@ fn sha256_in_parts_matches_one_piece() {
 #[test]
 fn walking_in_one_go_changes_nothing() {
     // Names that sort differently by whole path ("a-b" before "a/c") and by part.
-    let commands = "mkdir -p /a/c /a-b /a.d/e; touch /a/c/x /a-b/y /a/z; find /; tree /; du -a /docs; find / -name '*.txt'; ls -R /a; find /a -maxdepth 1";
+    let commands = "mkdir -p /a/c /a-b /a.d/e; touch /a/c/x /a-b/y /a/z; find /; tree /; du -a /docs; find / -name '*.txt'; ls -R /a; find /a -maxdepth 1; cp /docs/a.txt /a/copy.txt; cat /a/copy.txt; cp -r /docs /d2; ls -R /d2; du /docs/a.txt";
     let mut slow = Computer::new();
     let mut fast = Computer::new();
     fast.os.fast = true;

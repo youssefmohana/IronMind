@@ -112,12 +112,12 @@ impl Run<'_> {
     /// Everything in a folder and below, as written paths. Parents come first.
     pub fn walk(&mut self, start: &str, deepest: usize) -> Result<Vec<(String, Item, usize)>, String> {
         let full = self.path(start);
+        let item = self.info(start)?;
+        if !item.dir || deepest == 0 {
+            return Ok(Vec::from([(start.to_string(), item, 0)]));
+        }
         if let Some(all) = self.os.walk(&full) {
-            let item = self.info(start)?;
             let mut all = all.map_err(|e| format!("{start}: {e}"))?;
-            if !item.dir || deepest == 0 {
-                all.clear();
-            }
             // The order of the walk below: parents first, then names in order.
             all.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
             let base = full.trim_end_matches('/').len();
