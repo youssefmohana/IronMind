@@ -1,0 +1,13 @@
+*
+!Cargo.toml
+!Cargo.lock
+!ai
+!bench
+!wasm
+!fs
+!llm
+!sh
+!ui
+!kernel
+!qemu.sh
+!docker

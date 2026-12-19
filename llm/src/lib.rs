@@ -1,0 +1,425 @@
+//! Runs small language models from GGUF files. no_std, testable on the host.
+
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+mod gguf;
+mod model;
+mod ops;
+mod tokenizer;
+
+pub use gguf::{memory_needed, Source};
+pub use ops::{Matrix, Quantized, BLOCK};
+
+use ai::tensor::Rng;
+use alloc::vec::Vec;
+use gguf::{read_header, Stream};
+use model::{Model, BATCH};
+use tokenizer::Tokenizer;
+
+pub type Error = &'static str;
+
+const SYSTEM: &str = "You are a helpful assistant.";
+/// Recent tokens that are less likely to be repeated.
+const MEMORY: usize = 64;
+/// Most tokens guessed ahead per pass.
+const DRAFTS: usize = 4;
+
+/// A clock in microseconds, from any fixed time.
+pub type Clock = fn() -> u64;
+
+/// What drafting costs and gains on this machine, learned while answering. An
+/// extra token in a pass costs a tenth of a pass on 8 cores of a laptop, half of
+/// one on 1 core, and nearly a whole one in an emulator, so whether drafting pays
+/// can only be measured.
+#[derive(Clone, Copy, Debug)]
+struct Drafting {
+    /// Microseconds for a pass over one token, and for each further token. 0 until
+    /// measured.
+    one: f32,
+    more: f32,
+    /// Chance that a drafted token is kept, if the ones before it were.
+    kept: f32,
+}
+
+impl Drafting {
+    const START: Drafting = Drafting { one: 0.0, more: 0.0, kept: 0.5 };
+
+    /// How many tokens to draft, at most `max`: the number with the most tokens
+    /// expected per microsecond, (1 + p + ... + p^k) / (one + k * more).
+    fn best(&self, max: usize) -> usize {
+        if self.one == 0.0 || max == 0 {
+            return 0; // measure a plain pass first
+        }
+        if self.more == 0.0 {
+            return 1; // then one with a draft
+        }
+        let (mut best, mut most, mut gain, mut p) = (0, 1.0 / self.one, 1.0, 1.0);
+        for k in 1..=max {
+            p *= self.kept;
+            gain += p;
+            let rate = gain / (self.one + k as f32 * self.more);
+            if rate > most {
+                (best, most) = (k, rate);
+            }
+        }
+        best
+    }
+
+    /// A pass over `fed` tokens took `us`.
+    fn passed(&mut self, fed: usize, us: u64) {
+        let (t, mix) = (us as f32, |old: f32, new: f32| if old == 0.0 { new } else { 0.9 * old + 0.1 * new });
+        if fed == 1 {
+            self.one = mix(self.one, t.max(1.0));
+        } else if self.one > 0.0 {
+            self.more = mix(self.more, ((t - self.one) / (fed - 1) as f32).max(1.0));
+        }
+    }
+
+    /// Of `drafted` tokens, the first `kept` were right. 0 drafted: nothing was
+    /// tried, so the chance drifts back towards even and drafting is tried again.
+    fn checked(&mut self, drafted: usize, kept: usize) {
+        if drafted == 0 {
+            self.kept = 0.99 * self.kept + 0.005;
+        }
+        for i in 0..drafted.min(kept + 1) {
+            self.kept = 0.95 * self.kept + if i < kept { 0.05 } else { 0.0 };
+        }
+    }
+}
+
+pub struct Settings {
+    /// 0 always picks the most likely token.
+    pub temperature: f32,
+    pub top_k: usize,
+    pub top_p: f32,
+    pub repeat_penalty: f32,
+    pub seed: u64,
+}
+
+impl Settings {
+    /// The settings that Qwen recommends for its models.
+    pub fn new(seed: u64) -> Self {
+        Settings { temperature: 0.7, top_k: 20, top_p: 0.8, repeat_penalty: 1.1, seed }
+    }
+}
+
+pub enum Step<'a> {
+    /// Reading the question: tokens done and in total.
+    Reading(usize, usize),
+    /// Part of the answer. It can end in the middle of a character.
+    Text(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Finished,
+    /// The caller asked to stop.
+    Stopped,
+    /// No room is left in the model's memory.
+    Full,
+}
+
+/// A model and one conversation with it.
+pub struct Chat {
+    model: Model,
+    tokenizer: Tokenizer,
+    settings: Settings,
+    rng: Rng,
+    position: usize,
+    /// Every token the model has seen, in order.
+    history: Vec<u32>,
+    /// Most tokens to draft ahead; 0 turns drafting off.
+    drafts: usize,
+    /// Answer tokens that came from drafts, so cost no pass of their own.
+    pub drafted: u64,
+    /// Without a clock, always draft up to `drafts`.
+    clock: Option<Clock>,
+    drafting: Drafting,
+    /// Tokens that belong before the next question.
+    pending: Vec<u32>,
+    recent: Vec<u32>,
+    start: u32,
+    end: u32,
+}
+
+impl Chat {
+    pub fn load<S: Source>(
+        src: &mut S,
+        context: usize,
+        settings: Settings,
+        progress: impl FnMut(u32),
+    ) -> Result<Self, Error> {
+        let mut s = Stream::new(src);
+        let header = read_header(&mut s, true)?;
+        if header.tokenizer_kind != "gpt2" || header.tokenizer_rules != "qwen2" {
+            return Err("the model's tokenizer is not supported");
+        }
+        let model = Model::load(&mut s, &header, context, progress)?;
+        s.finish()?;
+        let tokenizer = Tokenizer::new(&header.tokens, &header.token_types, &header.merges)?;
+        let special = "the model is not made for chatting";
+        let start = tokenizer.find(b"<|im_start|>").ok_or(special)?;
+        let end = tokenizer.find(b"<|im_end|>").ok_or(special)?;
+        let rng = Rng(settings.seed | 1);
+        let mut chat =
+            Chat { model, tokenizer, settings, rng, position: 0, history: Vec::new(), drafts: DRAFTS, drafted: 0, clock: None, drafting: Drafting::START, pending: Vec::new(), recent: Vec::new(), start, end };
+        chat.reset();
+        Ok(chat)
+    }
+
+    /// Forget the conversation.
+    pub fn reset(&mut self) {
+        self.position = 0;
+        self.history.clear();
+        self.recent.clear();
+        self.pending.clear();
+        self.turn("system", SYSTEM);
+    }
+
+    /// Add one finished message.
+    fn turn(&mut self, role: &str, text: &str) {
+        self.pending.push(self.start);
+        self.tokenizer.encode(role, &mut self.pending);
+        self.tokenizer.encode("\n", &mut self.pending);
+        self.tokenizer.encode(text, &mut self.pending);
+        self.pending.push(self.end);
+        self.tokenizer.encode("\n", &mut self.pending);
+    }
+
+    /// Rows of the vocabulary scored exactly per token, see `model::SHORTLIST`. 0: all.
+    pub fn set_shortlist(&mut self, rows: usize) {
+        self.model.shortlist = rows;
+    }
+
+    /// Lets drafting learn whether it pays on this machine.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = Some(clock);
+    }
+
+    /// (tokens used, tokens available)
+    pub fn usage(&self) -> (usize, usize) {
+        (self.position + self.pending.len(), self.model.context)
+    }
+
+    /// Answer a message. `step` is told about progress and returns false to stop.
+    pub fn ask(&mut self, text: &str, mut step: impl FnMut(Step) -> bool) -> End {
+        let before = self.pending.len();
+        self.turn("user", text);
+        self.pending.push(self.start);
+        self.tokenizer.encode("assistant", &mut self.pending);
+        self.tokenizer.encode("\n", &mut self.pending);
+        // Leave room for an answer.
+        if self.position + self.pending.len() + 16 > self.model.context {
+            self.pending.truncate(before);
+            return End::Full;
+        }
+
+        // Read the question `BATCH` tokens per pass over the weights.
+        let prompt = core::mem::take(&mut self.pending);
+        for (i, part) in prompt.chunks(BATCH).enumerate() {
+            let last = (i + 1) * BATCH >= prompt.len();
+            self.model.steps(part, self.position, last as usize);
+            self.position += part.len();
+            self.history.extend_from_slice(part);
+            if !step(Step::Reading(i * BATCH + part.len(), prompt.len())) {
+                self.close();
+                return End::Stopped;
+            }
+        }
+        // Each pass feeds the chosen token and a guess at the next few. The model's
+        // own choice after each fed token is drawn as always, and the guesses are kept
+        // only while they match it, so the answer is exactly what one token per pass
+        // gives, with up to `BATCH` tokens for the cost of one pass.
+        let (mut chosen, mut slot) = (None, 0);
+        loop {
+            let token = match chosen.take() {
+                Some(t) => t,
+                None => self.choose(slot),
+            };
+            if self.is_end(token) {
+                self.close();
+                return End::Finished;
+            }
+            let go_on = step(Step::Text(self.tokenizer.bytes(token)));
+            self.remember(token);
+            if self.position == self.model.context {
+                return End::Full;
+            }
+            let start = self.position;
+            self.history.push(token);
+            if go_on {
+                let mut limit = self.drafts.min(self.model.context - start - 1);
+                if self.clock.is_some() {
+                    limit = self.drafting.best(limit);
+                }
+                let draft = self.draft(limit);
+                self.history.extend(draft);
+            }
+            let fed = self.history.len() - start;
+            let began = self.clock.map(|c| c());
+            self.model.steps(&self.history[start..], start, fed);
+            if let (Some(clock), Some(began)) = (self.clock, began) {
+                self.drafting.passed(fed, clock().saturating_sub(began));
+            }
+            let mut kept = 1;
+            let end = loop {
+                slot = kept - 1;
+                if !go_on {
+                    break Some(End::Stopped);
+                }
+                if kept == fed {
+                    break None;
+                }
+                let t = self.choose(slot);
+                if t != self.history[start + kept] {
+                    chosen = Some(t);
+                    break None;
+                }
+                if self.is_end(t) {
+                    break Some(End::Finished);
+                }
+                let go_on = step(Step::Text(self.tokenizer.bytes(t)));
+                self.remember(t);
+                self.drafted += 1;
+                kept += 1;
+                if !go_on {
+                    break Some(End::Stopped);
+                }
+            };
+            self.drafting.checked(fed - 1, kept - 1);
+            self.position = start + kept;
+            self.history.truncate(self.position);
+            if let Some(end) = end {
+                self.close();
+                return end;
+            }
+        }
+    }
+
+    fn is_end(&self, token: u32) -> bool {
+        token == self.end || self.tokenizer.bytes(token) == b"<|endoftext|>"
+    }
+
+    fn remember(&mut self, token: u32) {
+        self.recent.push(token);
+        if self.recent.len() > MEMORY {
+            self.recent.remove(0);
+        }
+    }
+
+    /// Up to `limit` tokens that may come next: what followed the latest earlier
+    /// place where the last 3 tokens appeared. Answers often repeat names and code
+    /// from the question and from themselves; shorter matches were mostly wrong.
+    fn draft(&self, limit: usize) -> Vec<u32> {
+        const N: usize = 3;
+        let h = &self.history;
+        if limit == 0 || h.len() <= N {
+            return Vec::new();
+        }
+        let tail = &h[h.len() - N..];
+        match (0..h.len() - N).rev().find(|&i| &h[i..i + N] == tail) {
+            Some(at) => h[at + N..].iter().take(limit).copied().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The answer still needs its end marker.
+    fn close(&mut self) {
+        self.pending.push(self.end);
+        self.tokenizer.encode("\n", &mut self.pending);
+    }
+
+    /// Pick the next token from the model's scores after the `slot`-th fed token.
+    fn choose(&mut self, slot: usize) -> u32 {
+        // Unused entries at the end of the vocabulary never make sense.
+        let known = self.tokenizer.len();
+        let logits = &mut self.model.logits(slot)[..known];
+        for (i, &t) in self.recent.iter().enumerate() {
+            if !self.recent[..i].contains(&t) {
+                let v = &mut logits[t as usize];
+                *v = if *v > 0.0 { *v / self.settings.repeat_penalty } else { *v * self.settings.repeat_penalty };
+            }
+        }
+        let count = if self.settings.temperature > 0.0 { self.settings.top_k.max(1) } else { 1 };
+        let mut best = top_by_blocks(logits, count);
+        if best.len() == 1 {
+            return best[0].0;
+        }
+        let max = best[0].1;
+        let mut total = 0.0;
+        for (_, v) in &mut best {
+            *v = libm::expf((*v - max) / self.settings.temperature);
+            total += *v;
+        }
+        // Keep the most likely tokens that together reach `top_p`.
+        let (mut kept, mut sum) = (0, 0.0);
+        while kept < best.len() && sum < self.settings.top_p * total {
+            sum += best[kept].1;
+            kept += 1;
+        }
+        let mut pick = (self.rng.uniform() + 1.0) / 2.0 * sum;
+        for &(t, v) in &best[..kept] {
+            pick -= v;
+            if pick <= 0.0 {
+                return t;
+            }
+        }
+        best[0].0
+    }
+
+    /// Tokens of a text, and the `count` most likely next tokens after it.
+    /// Starts a new conversation. For checking against other implementations.
+    pub fn inspect(&mut self, raw: &str, count: usize) -> (Vec<u32>, Vec<(u32, f32)>) {
+        let mut tokens = Vec::new();
+        self.tokenizer.encode(raw, &mut tokens);
+        let shortlist = core::mem::replace(&mut self.model.shortlist, 0);
+        for (i, &t) in tokens.iter().enumerate() {
+            self.model.step(t, i, i + 1 == tokens.len());
+        }
+        self.model.shortlist = shortlist;
+        self.reset();
+        let best = top(self.model.logits(0), count);
+        (tokens, best)
+    }
+
+    pub fn token_bytes(&self, token: u32) -> &[u8] {
+        self.tokenizer.bytes(token)
+    }
+}
+
+/// The `count` highest values with their positions, highest first.
+/// The same as `top`, faster: the `count` largest values all lie in blocks whose
+/// largest value is at least the `count`-th largest block maximum, so only those
+/// blocks are searched.
+fn top_by_blocks(values: &[f32], count: usize) -> Vec<(u32, f32)> {
+    const BLOCK: usize = 64;
+    let maxima: Vec<f32> = values.chunks(BLOCK).map(ops::max).collect();
+    let Some(&(_, least)) = top(&maxima, count).last() else { return Vec::new() };
+    let mut best: Vec<(u32, f32)> = Vec::with_capacity(count + 1);
+    for (b, block) in values.chunks(BLOCK).enumerate().filter(|&(b, _)| maxima[b] >= least) {
+        for (i, &v) in block.iter().enumerate() {
+            if best.len() < count || v > best[best.len() - 1].1 {
+                let at = best.partition_point(|x| x.1 >= v);
+                best.insert(at, ((b * BLOCK + i) as u32, v));
+                best.truncate(count);
+            }
+        }
+    }
+    best
+}
+
+fn top(values: &[f32], count: usize) -> Vec<(u32, f32)> {
+    let mut best: Vec<(u32, f32)> = Vec::with_capacity(count + 1);
+    for (i, &v) in values.iter().enumerate() {
+        if best.len() < count || v > best[best.len() - 1].1 {
+            let at = best.partition_point(|b| b.1 >= v);
+            best.insert(at, (i as u32, v));
+            best.truncate(count);
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests;

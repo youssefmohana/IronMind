@@ -1,0 +1,15 @@
+[package]
+name = "bench"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+description = "One AI and security benchmark that runs the same code on RustOS and on a host system. no_std."
+
+[dependencies]
+ai = { path = "../ai" }
+fs = { path = "../fs" }
+llm = { path = "../llm" }
+sh = { path = "../sh" }
+
+[dev-dependencies]
+ai = { path = "../ai", features = ["std"] }

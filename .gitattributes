@@ -1,0 +1,7 @@
+# Scripts must keep LF line endings to run in WSL, Docker and QEMU.
+* text=auto eol=lf
+*.rgba binary
+*.font binary
+*.wasm binary
+*.png binary
+*.efi binary

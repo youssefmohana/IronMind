@@ -1,0 +1,13 @@
+[package]
+name = "llm"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+description = "RustOS language model engine: GGUF loading, tokenizing, generation. no_std, testable on the host."
+
+[dependencies]
+ai = { path = "../ai" }
+libm = "0.2"
+
+[dev-dependencies]
+ai = { path = "../ai", features = ["std"] }

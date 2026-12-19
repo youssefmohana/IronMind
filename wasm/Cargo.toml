@@ -1,0 +1,15 @@
+[package]
+name = "wasm"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+
+[dependencies]
+# validate: apps are untrusted, so every module is checked before it runs.
+wasmi = { version = "2", default-features = false, features = ["validate"] }
+
+# wasmi's default dispatch chains every instruction as a tail call. The UEFI
+# target's calling convention does not reliably turn those into jumps, so an app
+# that runs long enough overflows its job's stack. The loop dispatch is flat.
+[target.'cfg(target_os = "uefi")'.dependencies]
+wasmi = { version = "2", default-features = false, features = ["portable-dispatch"] }

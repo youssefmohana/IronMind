@@ -1,0 +1,13 @@
+[package]
+name = "ai"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+description = "RustOS AI core: job admission, tensors and training. no_std, testable on the host."
+
+[features]
+# Helper threads for programs that run on a host system, such as Linux.
+std = []
+
+[dependencies]
+libm = "0.2"

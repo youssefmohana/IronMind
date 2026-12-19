@@ -1,0 +1,107 @@
+//! IronMind: boots from UEFI, then runs with no other OS underneath.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod apps;
+mod chat;
+mod console;
+mod cpu;
+mod desktop;
+mod input;
+mod interrupts;
+mod jobs;
+mod memory;
+mod nvme;
+mod pci;
+mod sched;
+mod session;
+mod shell;
+mod smp;
+mod sound;
+mod storage;
+mod users;
+
+use console::{Framebuffer, CONSOLE};
+use uefi::boot;
+use uefi::prelude::*;
+use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
+
+#[entry]
+fn main() -> Status {
+    let screen = find_screen();
+    let map = unsafe { boot::exit_boot_services(None) };
+    cpu::irq_off();
+
+    console::init(screen);
+    println!("IronMind 0.6");
+    // The desktop keeps four full-screen pixel buffers.
+    let graphics = screen.map_or(0, |s| 4 * 4 * s.width * s.height);
+    memory::init(&map, graphics);
+    let low_page = smp::find_page(&map);
+    core::mem::forget(map); // its memory belonged to the firmware
+    cpu::init_fp();
+    let avx2 = ai::simd::detect();
+    interrupts::init();
+    input::init();
+    let helpers = smp::start(low_page);
+    sched::init(screen.map(|_| desktop::task as extern "C" fn() -> !));
+    sched::start_sessions(session::task);
+    session::set_boot_clock(desktop::read_clock());
+    println!(
+        "{} MB for AI jobs, {} processor cores, {} vector math, {} MHz clock",
+        memory::pool_usage().size >> 20,
+        helpers + 1,
+        if avx2 { "AVX2" } else { "SSE" },
+        cpu::tsc_mhz()
+    );
+    if let Err(e) = storage::init() {
+        println!("disk: {e}");
+    }
+    match storage::usage() {
+        Ok((used, total)) => println!("disk: {} MB used of {} MB", used >> 20, total >> 20),
+        Err(e) => println!("disk: {e}"),
+    }
+    users::setup();
+    if users::start_user() != fs::ROOT {
+        println!("shells start as guest: su <user> to sign in");
+    }
+    println!("Type 'help' for commands.\n");
+    cpu::irq_on();
+    shell::run()
+}
+
+fn find_screen() -> Option<Framebuffer> {
+    let handle = boot::get_handle_for_protocol::<GraphicsOutput>().ok()?;
+    let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
+    let mode = gop.current_mode_info();
+    let bgr = match mode.pixel_format() {
+        PixelFormat::Bgr => true,
+        PixelFormat::Rgb => false,
+        _ => return None,
+    };
+    let (width, height) = mode.resolution();
+    let base = gop.frame_buffer().as_mut_ptr().cast();
+    Some(Framebuffer { base, width, height, stride: mode.stride(), bgr })
+}
+
+/// Report an error the kernel cannot recover from, and stop.
+pub fn fatal(args: core::fmt::Arguments) -> ! {
+    cpu::irq_off();
+    unsafe { CONSOLE.force_unlock() };
+    console::reclaim_screen();
+    println!("\nKERNEL HALTED: {args}");
+    cpu::halt()
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    // With interrupts on, no kernel lock is held, so only the job is at fault.
+    if cpu::irqs_enabled() && sched::job_at_fault() {
+        sched::fail_current(format_args!("{}", info.message()));
+        sched::stop_here()
+    }
+    fatal(format_args!("{info}"))
+}

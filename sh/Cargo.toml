@@ -1,0 +1,9 @@
+[package]
+name = "sh"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+description = "The RustOS shell: command language and commands. no_std, testable on the host."
+
+[dependencies]
+libm = "0.2"

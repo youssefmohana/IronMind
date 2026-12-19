@@ -1,0 +1,6 @@
+[package]
+name = "fs"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+description = "RustOS file system: crash-safe, checksummed. no_std, testable on the host."
