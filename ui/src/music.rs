@@ -368,7 +368,7 @@ impl Music {
 
     pub fn key(&mut self, key: Key, sys: &mut impl System) {
         let action = match key {
-            Key::Char(b' ') | Key::Enter => Action::Play,
+            Key::Char(' ') | Key::Enter => Action::Play,
             Key::Right => Action::Next,
             Key::Left => Action::Previous,
             Key::Up => return self.change_volume(self.volume + 5),

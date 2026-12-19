@@ -276,7 +276,7 @@ fn main() {
     for step in std::env::args().skip(2) {
         let mut keys = Vec::new();
         if let Some(text) = step.strip_prefix("type:") {
-            keys.extend(text.bytes().map(Key::Char));
+            keys.extend(text.chars().map(Key::Char));
             keys.push(Key::Enter);
         } else if let Some(name) = step.strip_prefix("key:") {
             keys.push(match name {
@@ -286,11 +286,14 @@ fn main() {
                 "left" => Key::Left,
                 "pageup" => Key::PageUp,
                 "menu" => Key::Menu,
+                "layout" => Key::Layout,
                 n if n.starts_with("ctrl+") => Key::Ctrl(n.as_bytes()[5]),
-                n => n.bytes().map(Key::Char).next().expect("a key"),
+                n => n.chars().map(Key::Char).next().expect("a key"),
             });
+        } else if step == "lang:ar" {
+            ui::arabic::set(true);
         } else if let Some(text) = step.strip_prefix("text:") {
-            keys.extend(text.bytes().map(Key::Char));
+            keys.extend(text.chars().map(Key::Char));
         }
         for k in keys {
             d.event(Event::Key(k));

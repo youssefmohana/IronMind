@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod apps;
+pub mod arabic;
 mod calculator;
 pub mod canvas;
 mod chat;
@@ -25,7 +26,8 @@ use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    Char(u8),
+    /// A typed character, in any script.
+    Char(char),
     Enter,
     Backspace,
     Delete,
@@ -48,6 +50,8 @@ pub enum Key {
     Menu,
     /// Ctrl with a letter, in lower case. Ctrl+S is `Save`.
     Ctrl(u8),
+    /// Alt+Shift: switch the keyboard between English and Arabic.
+    Layout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

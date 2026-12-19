@@ -64,18 +64,31 @@ impl Clock {
         let time = format!("{:02}:{:02}", t.hour, t.minute);
         let end = ui.canvas.text(x, r.y, &time, theme::TEXT, Font::Huge);
         ui.canvas.text(end + 8, r.y + 16, &format!("{:02}", t.second), theme::DIM, Font::Large);
-        let day = format!("{}, {} {} {}", DAYS[t.weekday], t.day, MONTHS[t.month as usize - 1], t.year);
+        let day = if crate::arabic::on() {
+            let ar = crate::arabic::MONTHS[t.month as usize - 1];
+            crate::arabic::digits(&format!("{}، {} {} {}", crate::arabic::DAYS[t.weekday % 7], t.day, ar, t.year))
+        } else {
+            format!("{}, {} {} {}", DAYS[t.weekday], t.day, MONTHS[t.month as usize - 1], t.year)
+        };
         ui.canvas.text(x, r.y + 56, &Font::Regular.fit(&day, room), theme::DIM, Font::Regular);
+        // The Hijri date, which Arabic users live by as well.
+        let (hy, hm, hd) = crate::arabic::hijri(t.year as i32, t.month as u32, t.day as u32);
+        let hijri = if crate::arabic::on() {
+            crate::arabic::digits(&format!("{} {} {} هـ", hd, crate::arabic::HIJRI_MONTHS[hm as usize - 1], hy))
+        } else {
+            format!("{hd} {} {hy} AH", crate::arabic::HIJRI_MONTHS[hm as usize - 1])
+        };
+        ui.canvas.text(x, r.y + 74, &Font::Small.fit(&hijri, room), theme::ACCENT, Font::Small);
 
-        let card = Rect::new(x, r.y + 92, room, 132);
+        let card = Rect::new(x, r.y + 98, room, 132);
         ui.canvas.round(card, 10, theme::CARD);
-        ui.canvas.text(card.x + 16, card.y + 14, "Stopwatch", theme::DIM, Font::Small);
+        ui.canvas.text(card.x + 16, card.y + 14, crate::arabic::tr("Stopwatch"), theme::DIM, Font::Small);
         let ms = self.before + self.started.map_or(0, |s| now.uptime_ms.saturating_sub(s));
         let text = format!("{}:{:02}.{}", ms / 60000, ms / 1000 % 60, ms / 100 % 10);
         ui.canvas.text(card.x + 16, card.y + 38, &text, theme::TEXT, Font::Large);
         let b = Rect::new(card.x + 16, card.bottom() - 48, 88, 32);
-        ui.button(b, if self.running() { "Stop" } else { "Start" }, Action::StartWatch, !self.running());
-        ui.button(Rect::new(b.right() + 8, b.y, 88, 32), "Reset", Action::ResetWatch, false);
+        ui.button(b, crate::arabic::tr(if self.running() { "Stop" } else { "Start" }), Action::StartWatch, !self.running());
+        ui.button(Rect::new(b.right() + 8, b.y, 88, 32), crate::arabic::tr("Reset"), Action::ResetWatch, false);
     }
 }
 

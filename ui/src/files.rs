@@ -164,7 +164,7 @@ impl Files {
     pub fn key(&mut self, key: Key, sys: &mut impl System) -> Option<String> {
         if let Some((kind, name)) = &mut self.naming {
             match key {
-                Key::Char(c) if c != b'/' && name.len() < MAX_NAME => name.push(c as char),
+                Key::Char(c) if c != '/' && !c.is_control() && name.len() < MAX_NAME => name.push(c),
                 Key::Backspace => {
                     name.pop();
                 }
@@ -377,7 +377,7 @@ impl Editor {
         let last = self.lines.len() - 1;
         match key {
             Key::Save => return self.save(sys),
-            Key::Char(c) => self.insert(&(c as char).to_string()),
+            Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
             Key::Tab => self.insert("    "),
             Key::Enter => {
                 let rest = self.lines[self.row].split_off(self.col);

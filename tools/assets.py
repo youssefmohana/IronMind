@@ -210,15 +210,19 @@ def save(name, *images):
 
 text = span((0x20, 0x17F), (0x370, 0x3FF), (0x400, 0x45F), (0x2010, 0x2026), (0x2190, 0x2195)) + "€™−√∞≈≠≤≥✓✗▶●○♪♫⌫�"
 text = "".join(c for c in text if c not in "͸͹΀΁΂΃΋΍΢")
+# Arabic: letters, vowel marks, digits and punctuation, and every joined shape
+# (presentation forms B), which `ui::arabic` picks from.
+arabic = span((0x60C, 0x60C), (0x61B, 0x61B), (0x61F, 0x61F), (0x621, 0x652), (0x660, 0x66D), (0xFE70, 0xFEFC))
+text += arabic
 font("regular", "DejaVuSans.ttf", 14, 16, text)
 font("bold", "DejaVuSans-Bold.ttf", 14, 16, text)
 font("small", "DejaVuSans.ttf", 12, 14, text)
-font("large", "DejaVuSans-Bold.ttf", 21, 26, span((0x20, 0x17F)) + "−×÷…")
+font("large", "DejaVuSans-Bold.ttf", 21, 26, span((0x20, 0x17F)) + "−×÷…" + arabic)
 font("huge", "DejaVuSans-Bold.ttf", 42, 48, span((0x20, 0x7E)) + "−")
 # For the terminal: every character 9 pixels wide, with lines and blocks that
 # join up from one row to the next.
 mono = span((0x20, 0x17F), (0x370, 0x3FF), (0x400, 0x45F), (0x2010, 0x2027), (0x2030, 0x203A), (0x2190, 0x21FF),
-            (0x2200, 0x22FF), (0x2500, 0x25FF)) + "€™✓✗❯➜⚡�"
+            (0x2200, 0x22FF), (0x2500, 0x25FF)) + "€™✓✗❯➜⚡�" + arabic
 font("mono", "DejaVuSansMono.ttf", 15, 18, mono, baseline=14)
 font("monobold", "DejaVuSansMono-Bold.ttf", 15, 18, mono, baseline=14)
 save("icons56.rgba", *(icon(*a, 56) for a in APPS))

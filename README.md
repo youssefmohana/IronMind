@@ -202,6 +202,21 @@ Passwords are stored salted and stretched (20,000 rounds of SHA-256, about 20 ms
 
 Disks made by earlier versions keep working: their files become root's, readable by everyone, and the file table is rewritten in the new format on the first change.
 
+## العربية: for Arabic developers
+
+IronMind speaks Arabic, made with developers in Egypt and the Arab world in mind.
+
+<p align="center"><img src="screenshots/arabic-terminal.png" width="49%"> <img src="screenshots/arabic-clock.png" width="49%"></p>
+
+- **Letters join** the way Arabic is written: each letter takes its first, middle, last or alone shape, and lam with alef becomes one letter (لا). Vowel marks sit on their letter.
+- **Right to left:** Arabic lines read from the right. English words, file names and numbers inside them keep their own order, and brackets turn to face the right way, so `echo "مرحبا يا مطوري مصر! IronMind 0.6"` shows the way you would write it. Code and commands in an English line stay left to right.
+- **Arabic keyboard:** Alt+Shift, or the `EN` / `ع` button in the top bar, switches to the Arabic 101 layout, as on Windows. The lam-alef key types لا, Shift gives vowel marks and hamza forms.
+- **Arabic interface:** the `العربية` button in the launcher turns app names, menus, buttons and dates into Arabic. Search finds apps by either name. `English` turns it back.
+- **Dates:** in Arabic, the top bar and Clock show the day and month as used in Egypt (يناير, فبراير...) with Eastern Arabic digits (١٢٣). The Clock also shows the Hijri date, in both languages.
+- **Arabic everywhere:** file and folder names, file contents, the shell and its pipes all take Arabic text. It is stored as UTF-8, so files are the same on any other system.
+
+The Hijri date uses the arithmetic calendar, so it can be one day off the month start announced in Egypt. Window layouts stay left to right in Arabic; only text turns around.
+
 ## Requirements
 
 Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
@@ -222,6 +237,7 @@ Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
 | Keys | Action |
 |---|---|
 | Windows key or Ctrl+Escape | Launcher. Type to search, arrows choose, Enter opens. Enter on anything else runs it in the terminal |
+| Alt+Shift | Switch the keyboard between English and Arabic |
 | Alt+Tab | Next window |
 | Alt+F4 | Close the window |
 | Ctrl+S | Save in Editor |
@@ -253,7 +269,7 @@ Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
 - Rights are owner and everyone else; there are no groups yet. The desktop has no sign-in screen: the Files window and Terminal use the rights of the user the terminal's shell runs as.
 - Chat models: Qwen2 and Qwen2.5 only, in the formats Q4_0, Q4_K, Q5_0, Q6_K and Q8_0. One at a time, up to 2048 tokens per conversation. Weights take 9 bits each in memory, whatever the file uses.
 - Language models need a processor with AVX2. Without it they run, but far too slowly to be useful.
-- The keyboard has the US layout. The fonts cover Latin, Greek and Cyrillic letters, so other scripts show as question marks.
+- Keyboards: US and Arabic layouts. The fonts cover Latin, Greek, Cyrillic and Arabic letters; other scripts such as Chinese show as question marks. Arabic shows in the desktop, not in the serial console.
 - Jobs share the kernel's address space. Budgets limit what they allocate, but a faulty job can still write over kernel memory.
 - Tested only in QEMU. `test.py` has only run with software emulation; with KVM, the Docker demo was tried by hand. Do not install it on a real PC.
 

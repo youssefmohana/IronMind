@@ -1,6 +1,7 @@
 //! The terminal app: a window onto the shell, with colors, line editing, history,
 //! suggestions, Tab completion and highlighting of what is typed.
 
+use crate::arabic;
 use crate::canvas::{Color, Font, Rect};
 use crate::desktop::{theme, Ui};
 use crate::{Key, ShellState, System};
@@ -65,7 +66,7 @@ pub struct Terminal {
     style: Style,
     /// Bytes of an unfinished escape sequence or character.
     pending: Vec<u8>,
-    input: Vec<char>,
+    pub(crate) input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
     /// Position while browsing history. Equal to its length when not browsing.
@@ -505,8 +506,8 @@ impl Terminal {
         self.scroll = 0;
         let len = self.input.len();
         match key {
-            Key::Char(c) if (32..127).contains(&c) && len < MAX_INPUT => {
-                self.input.insert(self.cursor, c as char);
+            Key::Char(c) if !c.is_control() && len < MAX_INPUT => {
+                self.input.insert(self.cursor, c);
                 self.cursor += 1;
             }
             // A password: never shown, never kept in the history.
@@ -663,17 +664,33 @@ impl Terminal {
         let c = &mut ui.canvas;
         let styles = &self.styles;
         c.clipped(area, |c| {
+            let mut cursor_row = cursor_row;
             for (r, (cells, _)) in pieces.iter().enumerate() {
                 let y = inner.y + r as i32 * LINE_HEIGHT;
-                for (i, cell) in cells.iter().enumerate() {
+                // Arabic rows: joined shapes, drawn in the order they are read.
+                let arabic = cells.iter().any(|cell| ('\u{600}'..='\u{6FF}').contains(&cell.c)).then(|| {
+                    arabic::display_cells(&cells.iter().map(|cell| cell.c).collect::<Vec<_>>())
+                });
+                if let (Some((shown, order)), Some((cr, col))) = (&arabic, cursor_row.as_mut()) {
+                    if *cr == r {
+                        *col = Self::cursor_place(order, shown, *col);
+                    }
+                }
+                for place in 0..cells.len() {
+                    let (ch, cell) = match &arabic {
+                        Some((shown, order)) => (shown[place], &cells[order[place]]),
+                        None => (cells[place].c, &cells[place]),
+                    };
                     let s = styles.get(cell.style as usize).copied().unwrap_or(PLAIN);
-                    let x = inner.x + i as i32 * advance;
-                    if let Some(bg) = s.bg {
+                    // A vowel mark goes over the letter before it.
+                    let mark = arabic.is_some() && place > 0 && ('\u{64B}'..='\u{652}').contains(&ch);
+                    let x = inner.x + (place - mark as usize) as i32 * advance;
+                    if let Some(bg) = s.bg.filter(|_| !mark) {
                         c.fill(Rect::new(x, y, advance, LINE_HEIGHT), bg);
                     }
-                    if cell.c != ' ' {
+                    if ch != ' ' {
                         let mut buf = [0; 4];
-                        c.text(x, y, cell.c.encode_utf8(&mut buf), s.fg, if s.bold { Font::MonoBold } else { font });
+                        c.text(x, y, ch.encode_utf8(&mut buf), s.fg, if s.bold { Font::MonoBold } else { font });
                     }
                 }
             }
@@ -695,6 +712,23 @@ impl Terminal {
             }
         });
     }
+
+/// Where the cursor goes on a row drawn in reading order: before the character
+/// it is at, on that character's reading side.
+/// shortcut: one cursor bar on the left edge of a cell, so in Arabic it sits one cell
+/// off from the exact spot between letters; draw it on the right edge if users mind.
+fn cursor_place(order: &[usize], shown: &[char], col: usize) -> usize {
+    let at = |i: usize| order.iter().position(|&o| o == i);
+    match at(col) {
+        Some(p) => p,
+        // At the end: right after the last character, which in Arabic is to its left.
+        None => match col.checked_sub(1).and_then(at) {
+            Some(p) if arabic::has_arabic(shown[p].encode_utf8(&mut [0; 4])) => p,
+            Some(p) => p + 1,
+            None => col,
+        },
+    }
+}
 
     #[cfg(test)]
     pub fn contents(&self) -> String {

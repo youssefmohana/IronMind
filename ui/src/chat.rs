@@ -166,7 +166,7 @@ impl ChatApp {
 
     pub fn key(&mut self, key: Key, chat: &Chat, sys: &mut impl System) {
         match key {
-            Key::Char(c) if self.input.len() < MAX_INPUT && (32..127).contains(&c) => self.input.push(c as char),
+            Key::Char(c) if self.input.len() < MAX_INPUT && !c.is_control() => self.input.push(c),
             Key::Backspace => {
                 self.input.pop();
             }

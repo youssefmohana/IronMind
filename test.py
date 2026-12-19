@@ -6,6 +6,7 @@ cuts. Uses its own temporary disks. Saves screenshots in screenshots/.
 Set MODEL to a chat model (Qwen2.5 in GGUF format) to also test chatting. This is
 slow without KVM. "test.py chat" tests only that, "test.py music"
 only the sound."""
+import codecs
 import hashlib, os, random, re, selectors, socket, subprocess, sys, tempfile, threading, time, zlib
 from struct import pack, unpack
 
@@ -79,7 +80,10 @@ class Machine:
                 data = os.read(self.p.stdout.fileno(), 65536)
                 if not data:
                     raise AssertionError(f"QEMU exited before {pattern!r}")
-                self.log += data.decode("ascii", "replace").replace("\r", "")
+                self.log += self.utf8.decode(data).replace("\r", "")
+
+    # Arabic and other text can be cut between two reads.
+    utf8 = codecs.getincrementaldecoder("utf-8")("replace")
 
     def diagnose(self):
         """What the machine does, for a step that timed out."""
@@ -102,7 +106,7 @@ class Machine:
                 data = os.read(self.p.stdout.fileno(), 65536)
                 if not data:
                     break
-                self.log += data.decode("ascii", "replace").replace("\r", "")
+                self.log += self.utf8.decode(data).replace("\r", "")
         notes.append("--- ps and mem ---")
         notes.append(self.log[before:] or "(no answer)")
         return "\n".join(notes)
@@ -345,6 +349,31 @@ def apps(ok, disk):
         m.stop()
 
 
+def arabic(ok, disk):
+    """An Arabic name typed on the Arabic keyboard in the desktop terminal."""
+    m = Machine(disk)
+    try:
+        m.expect("ironmind> ", 180)
+        start = time.time()
+        while not in_front(m.screen("13-arabic"), "Terminal"):
+            assert time.time() < start + 30, "desktop was not drawn"
+        m.type("mkdir /")
+        m.monitor("sendkey alt-shift 20")  # to Arabic
+        m.type("lvpfh")  # the keys of مرحبا
+        m.monitor("sendkey alt-shift 20")  # back to English
+        m.type(" /a\n")
+        time.sleep(1)
+        m.screen("13-arabic")
+        m.send("ls /")
+        m.expect("a/  .*مرحبا/")
+        ok("Alt+Shift switches to Arabic, and an Arabic folder name typed in the terminal is made")
+        m.send("echo بالعربي | wc -c")
+        m.expect(r"\n15\n")
+        ok("Arabic text goes through the shell as UTF-8")
+    finally:
+        m.stop()
+
+
 def users(ok, disk):
     """Users, passwords, private homes, and rights checked by the kernel."""
     m = Machine(disk)
@@ -562,6 +591,10 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)
             return users(ok, os.path.join(folder, "disk.img"))
+    if "arabic" in sys.argv:
+        with tempfile.TemporaryDirectory() as folder:
+            host(os.path.join(folder, "disk.img"), "create", 32)
+            return arabic(ok, os.path.join(folder, "disk.img"))
     if "apps" in sys.argv:
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)

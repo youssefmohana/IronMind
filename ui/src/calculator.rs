@@ -78,10 +78,10 @@ impl Calculator {
 
     pub fn key(&mut self, key: Key) {
         match key {
-            Key::Char(c) if c.is_ascii_digit() || b"+-*/.()=".contains(&c) => self.press(c as char),
-            Key::Char(b'c' | b'C') | Key::Escape | Key::Delete => self.press('C'),
-            Key::Char(b'x') => self.press('*'),
-            Key::Char(b',') => self.press('.'),
+            Key::Char(c) if c.is_ascii_digit() || "+-*/.()=".contains(c) => self.press(c),
+            Key::Char('c' | 'C') | Key::Escape | Key::Delete => self.press('C'),
+            Key::Char('x') => self.press('*'),
+            Key::Char(',') => self.press('.'),
             Key::Enter => self.press('='),
             Key::Backspace => self.press('<'),
             _ => {}

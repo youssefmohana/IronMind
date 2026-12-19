@@ -255,11 +255,19 @@ impl Ps2 {
                 0x51 => Some(Key::PageDown),
                 0x5B | 0x5C => Some(Key::Menu),
                 0x1C => Some(Key::Enter),
-                0x35 => Some(Key::Char(b'/')),
+                0x35 => Some(Key::Char('/')),
                 _ => None,
             };
         }
         match code {
+            0x2A | 0x36 if self.alt => {
+                self.shift = true;
+                return Some(Key::Layout);
+            }
+            0x38 if self.shift => {
+                self.alt = true;
+                return Some(Key::Layout);
+            }
             0x2A | 0x36 => self.shift = true,
             0xAA | 0xB6 => self.shift = false,
             0x38 => self.alt = true,
@@ -280,8 +288,8 @@ impl Ps2 {
                     b'\t' => Some(Key::Tab),
                     b'\n' => Some(Key::Enter),
                     8 => Some(Key::Backspace),
-                    b if self.caps && b.is_ascii_alphabetic() => Some(Key::Char(b ^ 0x20)),
-                    b => Some(Key::Char(b)),
+                    b if self.caps && b.is_ascii_alphabetic() => Some(Key::Char((b ^ 0x20) as char)),
+                    b => Some(Key::Char(b as char)),
                 };
             }
         }

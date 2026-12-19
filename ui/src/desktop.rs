@@ -83,6 +83,9 @@ pub const APPS: [App; 11] = [
 
 impl App {
     fn title(self) -> &'static str {
+        crate::arabic::tr(self.english())
+    }
+    fn english(self) -> &'static str {
         match self {
             App::Terminal => "Terminal",
             App::Chat => "Chat",
@@ -174,6 +177,10 @@ pub enum Action {
     // Clock
     StartWatch,
     ResetWatch,
+    /// Switch the keyboard between English and Arabic.
+    Keyboard,
+    /// Switch the interface between English and Arabic.
+    Language,
 }
 
 struct Hit {
@@ -202,6 +209,7 @@ impl Ui {
     }
 
     pub fn button(&mut self, r: Rect, label: &str, action: Action, primary: bool) {
+        let label = crate::arabic::tr(label);
         let (fill, text) = match (primary, self.hovers(action)) {
             (true, false) => (theme::ACCENT, theme::ON_ACCENT),
             (true, true) => (theme::ACCENT_HOVER, theme::ON_ACCENT),
@@ -273,6 +281,8 @@ pub struct Desktop<S: System> {
     /// Only the time and load in the taskbar changed.
     status_changed: bool,
     terminal: Terminal,
+    /// Keys type Arabic letters.
+    arabic_keys: bool,
     files: Files,
     editor: Editor,
     music: Music,
@@ -324,6 +334,7 @@ impl<S: System> Desktop<S> {
             dirty: true,
             status_changed: false,
             terminal: Terminal::new(),
+            arabic_keys: false,
             files: Files::new(),
             editor: Editor::new(),
             music: Music::new(),
@@ -482,6 +493,16 @@ impl<S: System> Desktop<S> {
                     self.dirty = true;
                 }
             }
+            Event::Key(Key::Layout) => {
+                self.dirty = true;
+                self.arabic_keys = !self.arabic_keys;
+            }
+            Event::Key(Key::Char(c)) if self.arabic_keys && !crate::arabic::key(c).is_empty() => {
+                self.dirty = true;
+                for c in crate::arabic::key(c).chars() {
+                    self.key(Key::Char(c));
+                }
+            }
             Event::Key(k) => {
                 self.dirty = true;
                 self.key(k);
@@ -521,8 +542,8 @@ impl<S: System> Desktop<S> {
                     None => {}
                 }
             }
-            (Key::Char(c), Some(_)) if (32..127).contains(&c) && self.query.len() < 200 => {
-                self.query.push(c as char);
+            (Key::Char(c), Some(_)) if !c.is_control() && self.query.len() < 200 => {
+                self.query.push(c);
                 self.menu = Some(0);
             }
             (Key::Backspace, Some(_)) => {
@@ -694,6 +715,8 @@ impl<S: System> Desktop<S> {
             Action::Taskbar(app) if self.front() == Some(app) => self.hide(app, Shown::Minimized),
             Action::Taskbar(app) => self.open(app),
             Action::Run(command) => self.terminal.run(command, &mut self.sys),
+            Action::Keyboard => self.arabic_keys = !self.arabic_keys,
+            Action::Language => crate::arabic::set(!crate::arabic::on()),
             Action::Kill(id) => self.terminal.run(&format!("kill {id}"), &mut self.sys),
             _ => match app {
                 Some(App::Chat) => {
@@ -819,7 +842,7 @@ impl<S: System> Desktop<S> {
             }
         }
         ui.app = None;
-        top_bar(ui, front, self.menu.is_some(), &self.snapshot);
+        top_bar(ui, front, self.menu.is_some(), &self.snapshot, self.arabic_keys);
         let visible: Vec<App> = self.windows.iter().filter(|w| w.shown == Shown::Open).map(|w| w.app).collect();
         dock(ui, front, &self.opened, &visible, self.menu.is_some(), &self.glass);
         if let Some(chosen) = self.menu {
@@ -839,7 +862,7 @@ impl<S: System> Desktop<S> {
 /// Apps whose name has the typed text, those with a word that starts with it first.
 fn matching(query: &str) -> Vec<App> {
     let q = query.trim().to_ascii_lowercase();
-    let name = |a: &App| a.title().to_ascii_lowercase();
+    let name = |a: &App| format!("{} {}", a.title(), a.english()).to_ascii_lowercase();
     let mut found: Vec<App> = APPS.into_iter().filter(|a| name(a).split(' ').any(|w| w.starts_with(&q))).collect();
     let rest: Vec<App> = APPS.into_iter().filter(|a| !found.contains(a) && name(a).contains(&q)).collect();
     found.extend(rest);
@@ -1054,7 +1077,7 @@ fn window_frame(ui: &mut Ui, win: &Window, focused: bool, glass: &[Color]) -> Re
 
 /// The bar at the top: the launcher button and the app in front on the left, the
 /// date and time in the middle, and the load on the right.
-fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot) {
+fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_keys: bool) {
     let w = ui.canvas.w;
     let bar = Rect::new(0, 0, w, TOP);
     ui.canvas.tint(bar, theme::BAR, 200);
@@ -1075,10 +1098,17 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot) {
     }
 
     let mut right = w - 10;
+    // The keyboard: click, or Alt+Shift, to switch.
+    let label = if arabic_keys { "\u{639}" } else { "EN" };
+    let pill = Rect::new(right - 34, 5, 34, 20);
+    ui.canvas.round_tint(pill, 6, if arabic_keys { theme::ACCENT } else { 0xFFFFFF }, if ui.hovers(Action::Keyboard) { 70 } else { 34 });
+    ui.canvas.text_center(pill.x + pill.w / 2, pill.y + 2, label, theme::TEXT, Font::Bold);
+    ui.hit(pill, Action::Keyboard);
+    right = pill.x - 14;
     if w >= 700 {
         let running = s.jobs.iter().filter(|j| j.state == "running").count();
         if running > 0 {
-            let label = format!("{running} {}", if running == 1 { "job" } else { "jobs" });
+            let label = format!("{running} {}", crate::arabic::tr(if running == 1 { "job" } else { "jobs" }));
             let pill = Rect::new(right - Font::Small.width(&label) - 22, 6, Font::Small.width(&label) + 22, 18);
             ui.canvas.round_tint(pill, 9, theme::CYAN, 36);
             ui.canvas.outline(pill, 9, theme::CYAN, 120);
@@ -1098,8 +1128,13 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot) {
     }
 
     let t = date(s.stats.time);
-    let day = format!("{} {} {}", &DAYS[t.weekday % 7][..3], t.day, &MONTHS[(t.month as usize + 11) % 12][..3]);
-    let time = format!("{:02}:{:02}", t.hour, t.minute);
+    let mut day = format!("{} {} {}", &DAYS[t.weekday % 7][..3], t.day, &MONTHS[(t.month as usize + 11) % 12][..3]);
+    let mut time = format!("{:02}:{:02}", t.hour, t.minute);
+    if crate::arabic::on() {
+        let month = crate::arabic::MONTHS[(t.month as usize + 11) % 12];
+        day = crate::arabic::digits(&format!("{} {} {}", crate::arabic::DAYS[t.weekday % 7], t.day, month));
+        time = crate::arabic::digits(&time);
+    }
     let width = Font::Small.width(&day) + 10 + Font::Bold.width(&time);
     let mut x = (w - width) / 2;
     if x + width > right {
@@ -1190,7 +1225,7 @@ fn launcher(ui: &mut Ui, chosen: usize, query: &str, glass: &[Color]) {
     ui.canvas.line((gx * 16 + 90, gy * 16 + 90), (gx * 16 + 150, gy * 16 + 150), 30, theme::DIM);
     let tx = field.x + 38;
     let caret = if query.is_empty() {
-        let hint = Font::Regular.fit("Search apps, or type a command to run", field.w - 90);
+        let hint = Font::Regular.fit(crate::arabic::tr("Search apps, or type a command to run"), field.w - 90);
         ui.canvas.text(tx + 4, field.y + 11, &hint, theme::DIM, Font::Regular);
         tx
     } else {
@@ -1225,11 +1260,16 @@ fn launcher(ui: &mut Ui, chosen: usize, query: &str, glass: &[Color]) {
     ui.canvas.tint(Rect::new(r.x + 20, y - 8, pw - 40, 1), 0xFFFFFF, 26);
     let end = ui.canvas.text(r.x + 22, y + 10, VERSION, theme::TEXT, Font::Bold);
     if pw >= 600 {
-        ui.canvas.text(end + 8, y + 12, "\u{b7} its own kernel, in Rust", theme::DIM, Font::Small);
+        ui.canvas.text(end + 8, y + 12, crate::arabic::tr("\u{b7} its own kernel, in Rust"), theme::DIM, Font::Small);
     }
     let bw = 110;
-    ui.button(Rect::new(r.right() - 20 - bw, y + 2, bw, 34), "Shut down", Action::Run("shutdown"), false);
-    ui.button(Rect::new(r.right() - 28 - 2 * bw, y + 2, bw, 34), "Restart", Action::Run("reboot"), false);
+    ui.button(Rect::new(r.right() - 20 - bw, y + 2, bw, 34), crate::arabic::tr("Shut down"), Action::Run("shutdown"), false);
+    ui.button(Rect::new(r.right() - 28 - 2 * bw, y + 2, bw, 34), crate::arabic::tr("Restart"), Action::Run("reboot"), false);
+    // Names itself in the other language, so it can be found in either.
+    let other = if crate::arabic::on() { "English" } else { "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}" };
+    if pw >= 500 {
+        ui.button(Rect::new(r.right() - 36 - 2 * bw - 90, y + 2, 90, 34), other, Action::Language, false);
+    }
 }
 
 const CURSOR: [&str; 17] = [
@@ -1423,7 +1463,7 @@ mod tests {
     fn typing_runs_commands_and_history_recalls_them() {
         let mut d = desktop();
         for b in b"mem" {
-            d.event(Event::Key(Key::Char(*b)));
+            d.event(Event::Key(Key::Char(*b as char)));
         }
         d.event(Event::Key(Key::Enter));
         d.frame(|_, _, _| {});
@@ -1433,22 +1473,22 @@ mod tests {
         assert_eq!(d.sys.ran, ["mem", "mem"]);
         assert!(d.terminal.contents().contains("mem\nok"));
         // A suggestion from history, accepted with the right arrow.
-        for k in [Key::Char(b'm'), Key::Right, Key::Enter] {
+        for k in [Key::Char('m'), Key::Right, Key::Enter] {
             d.event(Event::Key(k));
         }
         d.frame(|_, _, _| {});
         assert_eq!(d.sys.ran[2], "mem");
-        for k in [Key::Char(b'x'), Key::Ctrl(b'c'), Key::Char(b'o'), Key::Char(b'p'), Key::Left, Key::Char(b'o'), Key::Home] {
+        for k in [Key::Char('x'), Key::Ctrl(b'c'), Key::Char('o'), Key::Char('p'), Key::Left, Key::Char('o'), Key::Home] {
             d.event(Event::Key(k));
         }
         for b in b"open music" {
-            d.event(Event::Key(Key::Char(*b)));
+            d.event(Event::Key(Key::Char(*b as char)));
         }
         for k in [Key::Ctrl(b'w'), Key::Ctrl(b'w'), Key::Ctrl(b'k')] {
             d.event(Event::Key(k));
         }
         for b in b"open music" {
-            d.event(Event::Key(Key::Char(*b)));
+            d.event(Event::Key(Key::Char(*b as char)));
         }
         d.event(Event::Key(Key::Enter));
         d.frame(|_, _, _| {});
@@ -1463,8 +1503,31 @@ mod tests {
         }
     }
     fn write(d: &mut Desktop<Fake>, text: &str) {
-        let list: Vec<Key> = text.bytes().map(|b| if b == b'\n' { Key::Enter } else { Key::Char(b) }).collect();
+        let list: Vec<Key> = text.chars().map(|c| if c == '\n' { Key::Enter } else { Key::Char(c) }).collect();
         keys(d, &list);
+    }
+
+    #[test]
+    fn arabic_keyboard_and_interface() {
+        let mut d = desktop();
+        write(&mut d, "echo ");
+        keys(&mut d, &[Key::Layout]);
+        write(&mut d, "lvpfh "); // مرحبا on the Arabic layout
+        write(&mut d, "fhguhgl"); // بالعالم
+        keys(&mut d, &[Key::Layout]);
+        write(&mut d, " 2026\n");
+        assert_eq!(d.sys.ran, ["echo مرحبا بالعالم 2026"]);
+        click(&mut d, Action::Keyboard);
+        write(&mut d, "b");
+        assert_eq!(d.terminal.input.iter().collect::<String>(), "لا");
+        // The interface in Arabic: app names, and search by either name.
+        d.click(None, Action::Language);
+        assert_eq!(App::Terminal.title(), "الطرفية");
+        assert_eq!(matching("الحاس"), [App::Calculator]);
+        assert_eq!(matching("calc"), [App::Calculator]);
+        d.frame(|_, _, _| {});
+        d.click(None, Action::Language);
+        assert_eq!(App::Terminal.title(), "Terminal");
     }
 
     #[test]
@@ -1480,7 +1543,7 @@ mod tests {
         assert_eq!(d.front(), Some(App::Editor));
 
         write(&mut d, "hello\nworld");
-        keys(&mut d, &[Key::Home, Key::Backspace, Key::Char(b' '), Key::End, Key::Char(b'!'), Key::Left, Key::Delete]);
+        keys(&mut d, &[Key::Home, Key::Backspace, Key::Char(' '), Key::End, Key::Char('!'), Key::Left, Key::Delete]);
         assert_eq!(d.sys.files["/docs/a.txt"], Some(b"".to_vec()), "changed before saving");
         keys(&mut d, &[Key::Save]);
         assert_eq!(d.sys.files["/docs/a.txt"], Some(b"hello world".to_vec()));
@@ -1646,18 +1709,18 @@ mod tests {
         click(&mut d, Action::Menu);
         click(&mut d, Action::Open(App::Clock));
         assert_eq!((d.front(), d.menu), (Some(App::Clock), None));
-        keys(&mut d, &[Key::Menu, Key::Char(b'c'), Key::Char(b'a'), Key::Char(b'l'), Key::Char(b'c'), Key::Enter]);
+        keys(&mut d, &[Key::Menu, Key::Char('c'), Key::Char('a'), Key::Char('l'), Key::Char('c'), Key::Enter]);
         assert_eq!(d.front(), Some(App::Calculator));
         // Names that start with it come first: Chat, Calculator, Clock, then Music.
-        keys(&mut d, &[Key::Menu, Key::Char(b'c'), Key::Right, Key::Enter]);
+        keys(&mut d, &[Key::Menu, Key::Char('c'), Key::Right, Key::Enter]);
         assert_eq!(d.front(), Some(App::Calculator));
-        keys(&mut d, &[Key::Char(b'2'), Key::CloseWindow, Key::Menu, Key::Escape]);
+        keys(&mut d, &[Key::Char('2'), Key::CloseWindow, Key::Menu, Key::Escape]);
         assert_eq!((d.front(), d.menu), (Some(App::Clock), None));
         click(&mut d, Action::Menu);
         go(&mut d, 1200, 700, true); // the empty desktop
         assert_eq!(d.menu, None);
         // Anything else runs in the terminal.
-        keys(&mut d, &[Key::Menu, Key::Char(b'l'), Key::Char(b's'), Key::Char(b'x'), Key::Enter]);
+        keys(&mut d, &[Key::Menu, Key::Char('l'), Key::Char('s'), Key::Char('x'), Key::Enter]);
         d.frame(|_, _, _| {});
         assert_eq!((d.front(), d.sys.ran.last().map(|s| s.as_str())), (Some(App::Terminal), Some("lsx")));
     }

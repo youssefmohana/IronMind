@@ -107,6 +107,9 @@ impl Font {
         self.data().and_then(|d| Self::find(d, c)).map_or(0, |g| g.advance)
     }
     pub fn width(self, s: &str) -> i32 {
+        if crate::arabic::has_arabic(s) {
+            return crate::arabic::display(s).chars().map(|c| self.char_width(c)).sum();
+        }
         s.chars().map(|c| self.char_width(c)).sum()
     }
 
@@ -254,6 +257,13 @@ impl Canvas {
 
     /// Draw text with its top-left corner at (x, y). Returns the x after it.
     pub fn text(&mut self, x: i32, y: i32, s: &str, color: Color, font: Font) -> i32 {
+        let shown;
+        let s = if crate::arabic::has_arabic(s) {
+            shown = crate::arabic::display(s);
+            shown.as_str()
+        } else {
+            s
+        };
         let mut x = x;
         let visible = y < self.clip.bottom() && y + font.height() > self.clip.y;
         for c in s.chars() {
