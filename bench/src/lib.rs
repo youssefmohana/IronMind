@@ -75,7 +75,7 @@ pub fn run(size: usize, memory: usize, now: &dyn Fn() -> u64, mut each: impl FnM
     let cols = 4096;
     let rows = (memory / 2 / (cols + cols / llm::BLOCK * 4)).max(64);
     let mut weights = vec![0i8; rows * cols];
-    weights.iter_mut().enumerate().for_each(|(i, w)| *w = (i * 7919 % 255) as i8 - 127 + 1);
+    weights.iter_mut().enumerate().for_each(|(i, w)| *w = ((i * 7919 % 255) as i8).wrapping_sub(126));
     let m = llm::Matrix { rows, cols, data: weights, scales: vec![0.001; rows * cols / llm::BLOCK], packed: None };
     let mut x = llm::Quantized::new(cols);
     x.set(&Matrix::random(1, cols, 1.0, &mut rng).data);

@@ -309,7 +309,7 @@ fn files_can_be_read_in_parts() {
 
 #[test]
 fn checksums_of_parts_combine_into_the_whole() {
-    let data: Vec<u8> = (0..5000u32).map(|i| (i * 2654435761u32 >> 13) as u8).collect();
+    let data: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
     for cut in [0, 1, 8, 1000, 4999, 5000] {
         let mut c = Crc::START;
         c.add(&data[..cut]);
