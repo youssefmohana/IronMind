@@ -41,6 +41,10 @@ Every step, the disk tool and the tests are in **[Getting started](docs/getting-
 
 Same laptop, same Rust code on both sides, medians of several runs. Details are in [Benchmarks](#benchmarks-ironmind-against-linux).
 
+<p align="center"><img src="bench/dashboard.svg" alt="IronMind against Linux: loads the model in 0.5 s, 29.2 tokens/s in one chat, 59.0 tokens/s with 8 agents at once against 34.6 on Linux, every answer checked" width="900"></p>
+
+The [live dashboard](https://claude.ai/artifact/Do8x2H9VcrTthsVjLfHBiB) has every measurement behind these numbers, with charts of how loading and answering got faster round by round. It opens for the people the author shares it with.
+
 | | **IronMind 0.6** | Ubuntu Linux (WSL2) | Windows 11 |
 |---|---|---|---|
 | Kernel | Its own, Rust | Linux, C | NT, C and C++ |

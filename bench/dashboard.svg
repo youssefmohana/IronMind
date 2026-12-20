@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 560" width="920" height="560" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="IronMind against Linux benchmark dashboard">
+<rect width="920" height="560" rx="16" fill="#0f1420"/>
+<text x="32" y="48" font-size="24" fill="#e8ecf4" font-weight="600">IronMind against Linux</text>
+<text x="32" y="74" font-size="14" fill="#8a94ab">Qwen2.5-Coder 0.5B, same engine, one laptop, 8 cores. Medians; agents: one round.</text>
+<rect x="32" y="98" width="202" height="112" rx="12" fill="#171e2e" stroke="#263049"/>
+<text x="50" y="126" font-size="13" fill="#8a94ab">Load the model</text>
+<text x="50" y="172" font-size="34" fill="#4fd1c5" font-weight="600">0.5 s</text>
+<text x="50" y="196" font-size="12" fill="#8a94ab">was 6.2 s · Linux 0.5 s</text>
+<rect x="250" y="98" width="202" height="112" rx="12" fill="#171e2e" stroke="#263049"/>
+<text x="268" y="126" font-size="13" fill="#8a94ab">One chat</text>
+<text x="268" y="172" font-size="34" fill="#e8ecf4" font-weight="600">29.2</text>
+<text x="268" y="196" font-size="12" fill="#8a94ab">tokens/s · Linux 30.2</text>
+<rect x="468" y="98" width="202" height="112" rx="12" fill="#171e2e" stroke="#263049"/>
+<text x="486" y="126" font-size="13" fill="#8a94ab">8 agents at once</text>
+<text x="486" y="172" font-size="34" fill="#4fd1c5" font-weight="600">59.0</text>
+<text x="486" y="196" font-size="12" fill="#8a94ab">tokens/s · Linux 34.6</text>
+<rect x="686" y="98" width="202" height="112" rx="12" fill="#171e2e" stroke="#263049"/>
+<text x="704" y="126" font-size="13" fill="#8a94ab">Answers checked</text>
+<text x="704" y="172" font-size="34" fill="#4fd1c5" font-weight="600">13 / 13</text>
+<text x="704" y="196" font-size="12" fill="#8a94ab">byte for byte, all setups</text>
+<rect x="32" y="230" width="856" height="286" rx="12" fill="#171e2e" stroke="#263049"/>
+<text x="52" y="262" font-size="16" fill="#e8ecf4" font-weight="600">Many agents at once: tokens per second, all agents together</text>
+<rect x="52" y="276" width="12" height="12" rx="2" fill="#8a94ab"/><text x="70" y="287" font-size="12" fill="#8a94ab">Linux, a process per agent</text>
+<rect x="265.6" y="276" width="12" height="12" rx="2" fill="#5b6b8c"/><text x="283.6" y="287" font-size="12" fill="#8a94ab">Linux, one batched process</text>
+<rect x="479.20000000000005" y="276" width="12" height="12" rx="2" fill="#4fd1c5"/><text x="497.20000000000005" y="287" font-size="12" fill="#8a94ab">IronMind, agents</text>
+<text x="52" y="338" font-size="14" fill="#e8ecf4">1 agent</text>
+<rect x="140" y="308" width="175.3" height="16" rx="3" fill="#8a94ab"/>
+<text x="323.3" y="321" font-size="12" fill="#8a94ab">16.8</text>
+<rect x="140" y="330" width="50.1" height="16" rx="3" fill="#5b6b8c"/>
+<text x="198.1" y="343" font-size="12" fill="#8a94ab">4.8</text>
+<rect x="140" y="352" width="165.9" height="16" rx="3" fill="#4fd1c5"/>
+<text x="313.9" y="365" font-size="12" fill="#e8ecf4">15.9</text>
+<text x="52" y="408" font-size="14" fill="#e8ecf4">4 agents</text>
+<rect x="140" y="378" width="323.4" height="16" rx="3" fill="#8a94ab"/>
+<text x="471.4" y="391" font-size="12" fill="#8a94ab">31.0</text>
+<rect x="140" y="400" width="436.1" height="16" rx="3" fill="#5b6b8c"/>
+<text x="584.1" y="413" font-size="12" fill="#8a94ab">41.8</text>
+<rect x="140" y="422" width="436.1" height="16" rx="3" fill="#4fd1c5"/>
+<text x="584.1" y="435" font-size="12" fill="#e8ecf4">41.8</text>
+<text x="52" y="478" font-size="14" fill="#e8ecf4">8 agents</text>
+<rect x="140" y="448" width="361.0" height="16" rx="3" fill="#8a94ab"/>
+<text x="509.0" y="461" font-size="12" fill="#8a94ab">34.6</text>
+<rect x="140" y="470" width="562.4" height="16" rx="3" fill="#5b6b8c"/>
+<text x="710.4" y="483" font-size="12" fill="#8a94ab">53.9</text>
+<rect x="140" y="492" width="615.6" height="16" rx="3" fill="#4fd1c5"/>
+<text x="763.6" y="505" font-size="12" fill="#e8ecf4">59.0</text>
+<text x="32" y="542" font-size="12" fill="#8a94ab">Windows 11: not measured. Smart App Control blocks unsigned builds. Source: tools/agents.py and the README benchmarks.</text>
+</svg>
