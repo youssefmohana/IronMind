@@ -5,10 +5,11 @@
 //! returns all of its memory at once, whatever state it was in.
 //!
 //! Kernel data must never be allocated while a job is the current task, because
-//! it would vanish with the job. Shared kernel state is fixed-size for that reason.
+//! it would vanish with the job. Shared kernel state is sized once at boot, from the kernel heap, for that reason.
 
 use crate::cpu::Global;
-use crate::sched::{MAX_JOBS, SESSIONS};
+use crate::sched::SESSIONS;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +25,16 @@ const MAX_POOLS: usize = 8;
 const MIN_POOL: usize = 16 * MB;
 /// Memory of each shell session, apart from the kernel and the AI jobs. Set at boot.
 static SESSION_HEAP: AtomicUsize = AtomicUsize::new(0);
+/// Jobs that may run at once: one per 32 MB of the AI pool. Set at boot.
+static MAX_JOBS: AtomicUsize = AtomicUsize::new(0);
+const JOB_SHARE: usize = 32 * MB;
+const MIN_JOBS: usize = 8;
+/// The scheduler wakes waiting tasks through a 64-bit mask, see `sched::Mutex`.
+pub const MOST_JOBS: usize = 56;
+
+pub fn max_jobs() -> usize {
+    MAX_JOBS.load(Ordering::Relaxed)
+}
 
 /// Kernel heap and shell memory grow with the PC: a fixed share of all its
 /// memory, never under the minimum IronMind needs, never wastefully large.
@@ -52,7 +63,7 @@ const NO_HEAP: Heap = Heap::empty();
 /// Largest block first.
 static POOLS: Global<[Heap; MAX_POOLS]> = Global::new([NO_HEAP; MAX_POOLS]);
 /// Jobs first, then sessions.
-static ARENAS: Global<[Arena; MAX_JOBS + SESSIONS]> = Global::new([Arena::EMPTY; MAX_JOBS + SESSIONS]);
+static ARENAS: Global<Vec<Arena>> = Global::new(Vec::new());
 /// Arena of the running job, or `NO_ARENA` while a kernel task runs.
 static CURRENT: AtomicUsize = AtomicUsize::new(NO_ARENA);
 pub const NO_ARENA: usize = usize::MAX;
@@ -139,13 +150,17 @@ pub fn init(map: &MemoryMapOwned, graphics: usize) {
             }
         });
     }
-    ARENAS.with(|a| {
-        for n in 0..SESSIONS {
-            a[MAX_JOBS + n] = Arena { start: start + kernel + n * session, size: session, ..Arena::EMPTY };
-        }
-    });
+    let pool: usize = blocks.iter().filter(|b| b.1 >= MIN_POOL).map(|b| b.1).sum();
+    let jobs = (pool / JOB_SHARE).clamp(MIN_JOBS, MOST_JOBS);
+    MAX_JOBS.store(jobs, Ordering::Relaxed);
+    // Built outside the lock: allocating takes the kernel heap, never an arena, here.
+    let mut arenas: Vec<Arena> = (0..jobs + SESSIONS).map(|_| Arena::EMPTY).collect();
     for n in 0..SESSIONS {
-        reset_arena(MAX_JOBS + n);
+        arenas[jobs + n] = Arena { start: start + kernel + n * session, size: session, ..Arena::EMPTY };
+    }
+    ARENAS.with(|a| *a = arenas);
+    for n in 0..SESSIONS {
+        reset_arena(jobs + n);
     }
 }
 

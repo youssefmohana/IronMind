@@ -39,7 +39,13 @@ struct Program {
 }
 
 const NONE: Option<Program> = None;
-static PROGRAMS: Global<[Option<Program>; 16]> = Global::new([NONE; 16]);
+static PROGRAMS: Global<alloc::vec::Vec<Option<Program>>> = Global::new(alloc::vec::Vec::new());
+
+/// One entry per task slot. Call at boot, before any job runs.
+pub fn init(slots: usize) {
+    let all = alloc::vec![NONE; slots];
+    PROGRAMS.with(|p| *p = all);
+}
 
 /// Run a Windows program as job `id`. Returns only if it cannot start.
 pub fn run(id: u32, name: &str, file: &[u8]) -> Text {

@@ -11,8 +11,13 @@ use alloc::vec::Vec;
 
 pub const FOLDER: &str = "/apps";
 /// Apps waiting to start or running: (job, command line).
-const SLOTS: usize = 8;
-static LINES: Global<[(u32, Text); SLOTS]> = Global::new([(0, Text::EMPTY); SLOTS]);
+/// One per job that may run at once. Sized at boot, see `init`.
+static LINES: Global<Vec<(u32, Text)>> = Global::new(Vec::new());
+
+pub fn init(jobs: usize) {
+    let lines = alloc::vec![(0, Text::EMPTY); jobs];
+    LINES.with(|l| *l = lines);
+}
 
 /// A small app that comes with the system.
 const HELLO: &[u8] = include_bytes!("../../wasm/apps/hello.wasm");

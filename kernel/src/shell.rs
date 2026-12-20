@@ -144,6 +144,7 @@ fn run_command(line: &str, out: &mut String) -> Result<(), &'static str> {
             say!(out, "AI job pool   {:>6} MB used of {:>6} MB", p.used >> 20, p.size >> 20);
             say!(out, "largest job   {:>6} MB", memory::pool_largest() >> 20);
             say!(out, "each shell    {:>6} MB of its own", memory::session_size() >> 20);
+            say!(out, "jobs at once  {:>6}", memory::max_jobs());
         }
         Some("cpu") => {
             let simd = if ai::simd::detect() { "AVX2" } else { "SSE" };
