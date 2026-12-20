@@ -397,6 +397,7 @@ def windows(ok, disk):
     host(disk, "put", os.path.join(folder, "peek.exe"), "/apps/peek.exe")
     host(disk, "put", os.path.join(folder, "halt.exe"), "/apps/halt.exe")
     host(disk, "put", os.path.join(HERE, "pe", "apps", "hello-rust.exe"), "/apps/hello-rust.exe")
+    host(disk, "put", os.path.join(HERE, "pe", "apps", "winapi.exe"), "/apps/winapi.exe")
     m = Machine(disk)
     try:
         m.expect("ironmind> ", 180)
@@ -421,6 +422,12 @@ def windows(ok, disk):
         m.send("cat /rust-hello.txt")
         m.expect("written by a program in user mode")
         ok("a Rust program prints, keeps time and saves a file through system calls")
+        m.send("app winapi.exe")
+        m.expect(rf"\[app {n + 5}\] TLS, heap, virtual memory and files work")
+        m.expect(rf"\[job {n + 5}\] done winapi.exe exited with 0")
+        m.send("cat /winapi.txt")
+        m.expect("files from a Windows program")
+        ok("a Windows program uses thread-local storage, its heap, virtual memory and files")
     finally:
         m.stop()
 

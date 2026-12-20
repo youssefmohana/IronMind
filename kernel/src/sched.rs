@@ -151,6 +151,8 @@ struct Task {
     fp: FpState,
     /// For a program in user mode: the kernel stack its interrupts land on.
     user_top: usize,
+    /// For a Windows program: its thread block, which it reads through GS.
+    gs: u64,
 }
 
 impl Task {
@@ -165,6 +167,7 @@ impl Task {
         wake_at: 0,
         fp: FpState::new(),
         user_top: 0,
+        gs: 0,
     };
 
     /// Prepare the task so that switching to it calls `entry`.
@@ -193,6 +196,7 @@ impl Task {
         self.kill = false;
         self.wake_at = 0;
         self.user_top = 0;
+        self.gs = 0;
         self.state = TaskState::Ready;
     }
 }
@@ -466,6 +470,10 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             let to = &raw const s.tasks[next].fp;
             unsafe { cpu::switch_fp(from, to) };
             CURRENT.store(next, Ordering::Relaxed);
+            if s.tasks[next].gs != s.tasks[current].gs {
+                // The kernel never uses GS, so only programs see the change.
+                unsafe { cpu::wrmsr(GS_BASE, s.tasks[next].gs) };
+            }
             if s.tasks[next].user_top != 0 {
                 crate::user::set_kernel_stack(s.tasks[next].user_top);
             }
@@ -620,6 +628,14 @@ pub fn fail_current(reason: fmt::Arguments) {
 /// Mark the running job as done with `result`. It must not run any further.
 pub fn end_current(result: Text) {
     SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Done, result));
+}
+
+const GS_BASE: u32 = 0xC000_0101;
+
+/// The running program's thread block, which it reads through GS.
+pub fn set_gs(teb: u64) {
+    SCHED.with(|s| s.tasks[CURRENT.load(Ordering::Relaxed)].gs = teb);
+    unsafe { cpu::wrmsr(GS_BASE, teb) };
 }
 
 /// The running task is about to enter user mode; its interrupts land below `top`.
