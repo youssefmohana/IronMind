@@ -13,7 +13,8 @@ accel=tcg,thread=multi cpu=max
 if [ -w /dev/kvm ]; then accel=kvm cpu=host; fi
 cores=$(nproc)
 qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp "${CORES:-$((cores > 8 ? 8 : cores))}" \
-  -m "${MEMORY:-2G}" -mem-prealloc -net none \
+  -m "${MEMORY:-2G}" -mem-prealloc \
+  -netdev user,id=net -device virtio-net-pci,netdev=net,disable-legacy=off \
   -drive if=pflash,format=raw,readonly=on,file="$fw/OVMF_CODE_4M.fd" \
   -drive if=pflash,format=raw,file="$vars" \
   -drive format=raw,file=fat:rw:"$ESP" \

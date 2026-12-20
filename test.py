@@ -349,6 +349,40 @@ def apps(ok, disk):
         m.stop()
 
 
+def network(ok, disk):
+    """DHCP, TCP and an HTTP download from a server on this computer, which the
+    virtual machine reaches at 10.0.2.2."""
+    import functools, http.server
+    folder = tempfile.mkdtemp()
+    data = random.Random(2).randbytes(1_500_000)
+    open(os.path.join(folder, "model.bin"), "wb").write(data)
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+    handler = functools.partial(Quiet, directory=folder)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    m = Machine(disk)
+    try:
+        m.expect("network: virtio card", 180)
+        m.expect("ironmind> ", 60)
+        m.send("net")
+        m.expect(r"address  10\.0\.2\.15/24", 60)
+        ok("the network card gets an address by DHCP")
+        m.send(f"get http://10.0.2.2:{port}/model.bin /model.bin")
+        ms = int(m.expect(r"saved 1500000 bytes to /model.bin in (\d+) ms", 120)[1])
+        m.send("sha256sum /model.bin")
+        m.expect(hashlib.sha256(data).hexdigest(), 60)
+        ok(f"downloads 1.5 MB over TCP in {ms} ms, the same bytes")
+        m.send(f"get http://10.0.2.2:{port}/missing")
+        m.expect("no such file", 60)
+        ok("a missing file is an error")
+    finally:
+        m.stop()
+        server.shutdown()
+
+
 def windows(ok, disk):
     """Windows console programs run in user mode and cannot reach the kernel."""
     hello = open(os.path.join(HERE, "pe", "apps", "hello.exe"), "rb").read()
@@ -637,6 +671,10 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)
             return windows(ok, os.path.join(folder, "disk.img"))
+    if "net" in sys.argv:
+        with tempfile.TemporaryDirectory() as folder:
+            host(os.path.join(folder, "disk.img"), "create", 32)
+            return network(ok, os.path.join(folder, "disk.img"))
     if "music" in sys.argv:
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)
