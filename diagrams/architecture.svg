@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 690" width="980" height="690" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="IronMind architecture: apps, crates, kernel, drivers, hardware">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a94ab"/></marker><filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6"/></filter></defs>
+<rect width="980" height="690" rx="16" fill="#0f1420"/>
+<text x="32" y="46" font-size="22" fill="#e8ecf4" font-weight="600" text-anchor="start">IronMind architecture</text>
+<text x="32" y="70" font-size="13" fill="#8a94ab" font-weight="400" text-anchor="start">Everything above the kernel is a plain Rust crate, tested on Linux with cargo test.</text>
+<rect x="32" y="96" width="916" height="112" rx="12" fill="#171e2e" stroke="#4fd1c5" stroke-opacity="0.55"/>
+<text x="48" y="120" font-size="12" fill="#4fd1c5" font-weight="600" text-anchor="start">WHAT YOU RUN</text>
+<rect x="48" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
+<rect x="48" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="48" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
+<rect x="48" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
+<text x="62" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Desktop</text>
+<text x="62" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">11 apps</text>
+<rect x="227" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
+<rect x="227" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="227" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
+<rect x="227" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
+<text x="241" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Shell</text>
+<text x="241" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">124 commands</text>
+<rect x="406" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
+<rect x="406" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="406" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
+<rect x="406" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
+<text x="420" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">WebAssembly</text>
+<text x="420" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">sandboxed</text>
+<rect x="586" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
+<rect x="586" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="586" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
+<rect x="586" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
+<text x="600" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Windows .exe</text>
+<text x="600" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">ring 3</text>
+<rect x="765" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
+<rect x="765" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="765" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
+<rect x="765" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
+<text x="779" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">AI jobs</text>
+<text x="779" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">chat · agents · train</text>
+<path d="M490,210 L490,228" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="32" y="230" width="916" height="112" rx="12" fill="#171e2e" stroke="#a78bfa" stroke-opacity="0.55"/>
+<text x="48" y="254" font-size="12" fill="#a78bfa" font-weight="600" text-anchor="start">CRATES WITHOUT HARDWARE ACCESS</text>
+<rect x="48" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="48" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="48" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="62" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ui</text>
+<text x="62" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">drawing</text>
+<rect x="176" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="176" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="176" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="190" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">sh</text>
+<text x="190" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">shell</text>
+<rect x="304" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="304" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="304" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="318" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">llm</text>
+<text x="318" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">transformer</text>
+<rect x="432" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="432" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="432" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="446" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ai</text>
+<text x="446" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">admission</text>
+<rect x="560" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="560" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="560" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="574" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">fs</text>
+<text x="574" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">crash-safe</text>
+<rect x="688" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="688" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="688" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="702" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">pe</text>
+<text x="702" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">Windows</text>
+<rect x="816" y="268" width="116" height="58" rx="10" fill="#171e2e"/>
+<rect x="816" y="268" width="116" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="816" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="830" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">wasm</text>
+<text x="830" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">interpreter</text>
+<path d="M490,344 L490,362" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="32" y="364" width="916" height="112" rx="12" fill="#171e2e" stroke="#63b3ed" stroke-opacity="0.55"/>
+<text x="48" y="388" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">KERNEL · RUST · NO_STD</text>
+<rect x="48" y="402" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="48" y="402" width="167" height="58" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
+<rect x="48" y="410" width="4" height="42" rx="2" fill="#63b3ed"/>
+<text x="62" y="428" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Scheduler</text>
+<text x="62" y="445" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">tasks, jobs, budgets</text>
+<rect x="227" y="402" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="227" y="402" width="167" height="58" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
+<rect x="227" y="410" width="4" height="42" rx="2" fill="#63b3ed"/>
+<text x="241" y="428" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Memory</text>
+<text x="241" y="445" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">an arena per job</text>
+<rect x="406" y="402" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="406" y="402" width="167" height="58" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
+<rect x="406" y="410" width="4" height="42" rx="2" fill="#63b3ed"/>
+<text x="420" y="428" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">User mode</text>
+<text x="420" y="445" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">GDT, TSS, rights</text>
+<rect x="586" y="402" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="586" y="402" width="167" height="58" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
+<rect x="586" y="410" width="4" height="42" rx="2" fill="#63b3ed"/>
+<text x="600" y="428" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Helper cores</text>
+<text x="600" y="445" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">shared AVX2 math</text>
+<rect x="765" y="402" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="765" y="402" width="167" height="58" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
+<rect x="765" y="410" width="4" height="42" rx="2" fill="#63b3ed"/>
+<text x="779" y="428" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Users</text>
+<text x="779" y="445" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">and rights</text>
+<path d="M490,478 L490,496" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="32" y="498" width="916" height="112" rx="12" fill="#171e2e" stroke="#f6ad55" stroke-opacity="0.55"/>
+<text x="48" y="522" font-size="12" fill="#f6ad55" font-weight="600" text-anchor="start">DRIVERS</text>
+<rect x="48" y="536" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="48" y="536" width="167" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
+<rect x="48" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
+<text x="62" y="562" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">NVMe</text>
+<text x="62" y="579" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">8 reads a doorbell</text>
+<rect x="227" y="536" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="227" y="536" width="167" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
+<rect x="227" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
+<text x="241" y="570" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Keyboard, mouse</text>
+<rect x="406" y="536" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="406" y="536" width="167" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
+<rect x="406" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
+<text x="420" y="570" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">AC97 sound</text>
+<rect x="586" y="536" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="586" y="536" width="167" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
+<rect x="586" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
+<text x="600" y="562" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Framebuffer</text>
+<text x="600" y="579" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">4 buffers</text>
+<rect x="765" y="536" width="167" height="58" rx="10" fill="#171e2e"/>
+<rect x="765" y="536" width="167" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
+<rect x="765" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
+<text x="779" y="562" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">APIC timer</text>
+<text x="779" y="579" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">100 Hz</text>
+<path d="M490,612 L490,630" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="32" y="632" width="916" height="52" rx="12" fill="#1b2233" stroke="#263049"/>
+<text x="490" y="664" font-size="14" fill="#e8ecf4" font-weight="600" text-anchor="middle">x86-64 PC or virtual machine · UEFI</text>
+</svg>

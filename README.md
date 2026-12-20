@@ -115,45 +115,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 
 IronMind is a single-address-space kernel with one deliberate exception: native programs run in ring 3. Everything that touches hardware lives in `kernel/`. Everything else is a plain Rust crate with no hardware access, so it is tested on Linux with `cargo test` and runs the same there.
 
-```mermaid
-flowchart TB
-    subgraph USER["What you run"]
-        direction LR
-        DESK["Desktop<br/>11 apps"]
-        SHELL["Shell<br/>124 commands"]
-        WASM["WebAssembly apps<br/>sandboxed"]
-        EXE["Windows .exe<br/>ring 3"]
-        JOBS["AI jobs<br/>train · chat · bench"]
-    end
-    subgraph LIBS["Crates without hardware access, tested on Linux"]
-        direction LR
-        UI["ui<br/>drawing, windows"]
-        SH["sh<br/>shell language"]
-        LLM["llm<br/>GGUF, transformer"]
-        AI["ai<br/>admission, tensors"]
-        FS["fs<br/>crash-safe files"]
-        PE["pe<br/>Windows loader"]
-        WM["wasm<br/>interpreter"]
-    end
-    subgraph KERNEL["IronMind kernel · Rust · no_std"]
-        direction LR
-        SCHED["Scheduler<br/>tasks, jobs, budgets"]
-        MEM["Memory<br/>an arena per job"]
-        RING["User mode<br/>GDT, TSS, page rights"]
-        CORES["Helper cores<br/>shared AVX2 math"]
-        USERS["Users and rights"]
-    end
-    subgraph DRV["Drivers"]
-        direction LR
-        NVME["NVMe"]
-        INPUT["Keyboard, mouse"]
-        SOUND["AC97 sound"]
-        GOP["Framebuffer"]
-        APIC["APIC timer"]
-    end
-    HW["x86-64 PC or virtual machine · UEFI"]
-    USER --> LIBS --> KERNEL --> DRV --> HW
-```
+<p align="center"><img src="diagrams/architecture.svg" alt="IronMind architecture: what you run, crates without hardware access, the kernel, drivers, hardware" width="900"></p>
 
 | Part | Lines of Rust | What it does |
 |---|---|---|
@@ -166,36 +128,13 @@ flowchart TB
 
 ### From power on to the desktop
 
-```mermaid
-flowchart LR
-    FW["UEFI firmware"] --> EXIT["Find the screen<br/>exit boot services"]
-    EXIT --> MEM["Take the largest<br/>free memory block"]
-    MEM --> FP["Turn on SSE, AVX<br/>save areas"]
-    FP --> IDT["Interrupt table<br/>APIC timer, 100 Hz"]
-    IDT --> SMP["Start helper cores"]
-    SMP --> RING["User mode:<br/>GDT, TSS, gate 36"]
-    RING --> TASKS["Scheduler: shell,<br/>supervisor, desktop"]
-    TASKS --> DISK["NVMe and<br/>file system"]
-    DISK --> READY["Desktop and shell<br/>in about 1 s"]
-```
+<p align="center"><img src="diagrams/boot.svg" alt="Boot in ten steps, from UEFI firmware to the desktop in about one second" width="900"></p>
 
 ### Tasks and jobs
 
 One core runs every task; the others are helpers that join in on matrix math and never switch tasks. Kernel tasks always run first. Jobs and shell sessions take turns in slices, by priority. A job enters only when its whole budget fits in free memory, so a running job never waits for memory.
 
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Queued: run, app, chat
-    Queued --> Running: its budget fits in free memory
-    Running --> Done: finished
-    Running --> Failed: over budget, fault, bad call
-    Running --> Stopped: kill, or the Stop button
-    Queued --> Stopped: kill
-    Done --> [*]: supervisor returns its memory
-    Failed --> [*]: supervisor returns its memory
-    Stopped --> [*]: supervisor returns its memory
-```
+<p align="center"><img src="diagrams/jobs.svg" alt="An AI job: queued, running when its budget fits, then done, failed or stopped, and its memory comes back in one step" width="900"></p>
 
 ### Memory
 
@@ -208,27 +147,12 @@ stateDiagram-v2
 
 ### A language model answering
 
-```mermaid
-flowchart LR
-    subgraph LOAD["Loading, 0.5 s"]
-        direction TB
-        D1["NVMe: 8 reads of 512 KB<br/>per doorbell"] --> D2["CRC-32 on every core,<br/>PCLMULQDQ"]
-        D2 --> D3["Convert to packed<br/>6-bit and 9-bit weights"]
-        D3 --> D4["Model in 1 GB pages"]
-    end
-    subgraph TOKEN["Each token, about 34 ms"]
-        direction TB
-        T1["24 layers: attention and MLP,<br/>AVX2 on every core"] --> T2["Vocabulary guess<br/>from the high 4 bits"]
-        T2 --> T3["256 best rows<br/>scored exactly"]
-        T3 --> T4["Sample from the<br/>20 most likely"]
-    end
-    LOAD --> TOKEN --> OUT["Text on screen<br/>as it is written"]
-    T4 -. drafts up to 4 tokens<br/>checked in the same pass .-> T1
-```
+<p align="center"><img src="diagrams/model.svg" alt="Loading a model in 0.5 s, then each token: 24 layers, a vocabulary guess, 256 exact rows, sampling, with drafts" width="900"></p>
 
 ### A Windows program
 
 ```mermaid
+%%{init: {"theme": "dark"}}%%
 sequenceDiagram
     participant S as Shell
     participant J as Job
@@ -251,22 +175,7 @@ sequenceDiagram
 
 NVIDIA's driver exists only for Linux and Windows, and CUDA does not run on other kernels. IronMind's answer is to keep the vendor's driver and put a wall around it.
 
-```mermaid
-flowchart LR
-    subgraph IM["IronMind"]
-        J1["Chat job<br/>GPU budget 4 GB"]
-        J2["Training job<br/>GPU budget 8 GB"]
-        Q["GPU queue<br/>and budgets"]
-    end
-    subgraph VM["Small Linux VM"]
-        DRV["NVIDIA driver<br/>and CUDA"]
-    end
-    GPU["GPU"]
-    J1 -- "whole steps,<br/>such as one token" --> Q
-    J2 --> Q
-    Q -- "shared memory" --> DRV
-    DRV -- "IOMMU passthrough" --> GPU
-```
+<p align="center"><img src="diagrams/gpu.svg" alt="GPU plan: IronMind jobs send whole steps to a GPU queue, a small Linux VM runs the NVIDIA driver, the GPU is passed through" width="900"></p>
 
 Jobs send whole steps through shared memory, IronMind keeps each job's GPU memory budget and place in the queue, and a crash in the driver takes down only its virtual machine. This is planned, not built.
 
