@@ -107,6 +107,8 @@ pub const COMMANDS: &[Command] = &[
     c("lscpu", 2, "", "show the processor", lscpu),
     c("nproc", 2, "", "number of processor cores", nproc),
     system("cpu", 2, "", "show processor features"),
+    system("net", 2, "", "show the network, getting an address first"),
+    system("get", 2, "<http://...> [file]", "download a file over the network"),
     system("lspci", 2, "", "list devices"),
     c("lsblk", 2, "", "list disks", lsblk),
     system("dmesg", 2, "", "show recent system messages"),

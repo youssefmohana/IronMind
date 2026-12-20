@@ -157,6 +157,27 @@ fn run_command(line: &str, out: &mut String) -> Result<(), &'static str> {
             storage::format()?;
             say!(out, "the disk is now empty");
         }
+        Some("net") => crate::net::status(out)?,
+        Some("get") => {
+            let url = words.next().ok_or("usage: get <http://...> [file]")?;
+            let start = cpu::tsc();
+            // Downloads are held in kernel memory until saved.
+            let data = crate::net::get(url, memory::kernel_usage().size / 4)?;
+            let ms = cpu::micros_since(start) / 1000;
+            let speed = data.len() as u64 * 1000 / ms.max(1) >> 10;
+            match words.next() {
+                Some(file) => {
+                    storage::write(file, &data)?;
+                    say!(out, "saved {} bytes to {file} in {ms} ms, {speed} KB/s", data.len());
+                }
+                None => match core::str::from_utf8(&data) {
+                    Ok(text) if data.len() <= 4096 => out.push_str(text),
+                    _ => {
+                        say!(out, "got {} bytes in {ms} ms, {speed} KB/s; give a file name to keep them", data.len());
+                    }
+                },
+            }
+        }
         Some("reboot") => reset(ResetType::COLD, Status::SUCCESS, None),
         Some("shutdown") => reset(ResetType::SHUTDOWN, Status::SUCCESS, None),
         Some(_) => return Err("this does not work here"),

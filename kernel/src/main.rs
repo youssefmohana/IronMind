@@ -14,6 +14,7 @@ mod input;
 mod interrupts;
 mod jobs;
 mod memory;
+mod net;
 mod nvme;
 mod pci;
 mod sched;
@@ -66,6 +67,10 @@ fn main() -> Status {
     match storage::usage() {
         Ok((used, total)) => println!("disk: {} MB used of {} MB", used >> 20, total >> 20),
         Err(e) => println!("disk: {e}"),
+    }
+    match net::init() {
+        Some(m) => println!("network: virtio card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
+        None => println!("network: no card found"),
     }
     users::setup();
     if users::start_user() != fs::ROOT {
