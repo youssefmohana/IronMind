@@ -8,7 +8,9 @@
 <b><a href="#benchmarks-ironmind-against-linux">Benchmarks</a></b> ·
 <b><a href="docs/models.md">Language models</a></b> ·
 <b><a href="docs/windows.md">Windows programs</a></b> ·
-<b><a href="docs/arabic.md">العربية</a></b>
+<b><a href="docs/arabic.md">العربية</a></b> ·
+<b><a href="#next-steps">Roadmap</a></b> ·
+<b><a href="#credits">Credits</a></b>
 </p>
 
 <p align="center">
@@ -17,6 +19,8 @@
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
 <img src="https://img.shields.io/badge/tests-boots%20%2B%2026%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 26 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
+<img src="https://img.shields.io/badge/roadmap-2%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 2 of 12 steps done">
+<img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
 ![The IronMind desktop: a large clock on the wallpaper, the system core ring, a card for a finished job, and the dock](screenshots/desktop.png)
@@ -376,3 +380,14 @@ Each step needs the one before:
 - [ ] **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
 - [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
 - [ ] **Rattle:** convert the code base to Rattle, the verified Rust dialect, once it can build for bare metal (today it targets x86-64 Linux only).
+
+## Credits
+
+<table>
+<tr>
+<td align="center" width="50%"><b>Youssef A. Mehanna</b><br><sub>Author</sub><br><br>Dreamed up IronMind, designed it, and leads its work, from the kernel to the benchmarks.</td>
+<td align="center" width="50%"><b>Claude</b> (Anthropic)<br><sub>Contributor</sub><br><br>Helped with the UI and UX: the desktop, the dock, notifications and the look of the shell.</td>
+</tr>
+</table>
+
+<p align="center"><sub>Made in Egypt, for developers everywhere, in English and العربية.</sub></p>
