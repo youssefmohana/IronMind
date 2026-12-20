@@ -142,11 +142,11 @@ fn the_conversation_is_remembered_and_limited() {
         parts < 2
     });
     assert!(matches!(end, End::Stopped | End::Finished), "{end:?}");
-    assert!(parts > 0 && chat.position > used, "nothing was read or written");
+    assert!(parts > 0 && chat.talk.position > used, "nothing was read or written");
     // Asking on must end in "full" and never go past the limit.
     for _ in 0..20 {
         chat.ask("y", |_| true);
-        assert!(chat.position <= limit);
+        assert!(chat.talk.position <= limit);
     }
     assert_eq!(chat.ask("y", |_| true), End::Full);
     chat.reset();
@@ -253,6 +253,48 @@ fn drafting_changes_nothing_in_the_answer() {
         assert_eq!(answers[0], answers[1], "temperature {temperature}");
     }
     assert!(drafted > 0, "no draft was kept, so nothing was tested");
+}
+
+#[test]
+fn agents_answer_as_if_each_asked_alone() {
+    let file = tiny();
+    // More questions than one pass holds, so agents share passes in groups.
+    let questions: Vec<String> = (0..11).map(|i| ["abc abc", "hello", "x", "hello abc"][i % 4].repeat(1 + i / 4)).collect();
+    let questions: Vec<&str> = questions.iter().map(|q| q.as_str()).collect();
+    for temperature in [0.0, 0.9] {
+        let settings = || Settings { temperature, ..Settings::new(5) };
+        let alone: Vec<Vec<u8>> = questions
+            .iter()
+            .map(|q| {
+                let mut chat = Chat::load(&mut Memory(&file, 0), 160, settings(), |_| {}).unwrap();
+                let mut out = Vec::new();
+                chat.ask(q, |s| {
+                    if let Step::Text(t) = s {
+                        out.extend_from_slice(t);
+                    }
+                    out.len() < 200
+                });
+                out
+            })
+            .collect();
+        let mut chat = Chat::load(&mut Memory(&file, 0), 160, settings(), |_| {}).unwrap();
+        let mut together = vec![Vec::new(); questions.len()];
+        chat.ask_all(&questions, 5, |i, t| {
+            together[i].extend_from_slice(t);
+            together[i].len() < 200
+        });
+        assert!(alone.iter().any(|a| a.len() > 10), "too short to tell");
+        assert_eq!(together, alone, "temperature {temperature}");
+        // The chat starts a new conversation of its own afterwards.
+        let mut alone_again = Vec::new();
+        chat.ask(questions[0], |s| {
+            if let Step::Text(t) = s {
+                alone_again.extend_from_slice(t);
+            }
+            alone_again.len() < 200
+        });
+        assert_eq!(alone_again, alone[0]);
+    }
 }
 
 #[test]

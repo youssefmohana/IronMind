@@ -374,6 +374,23 @@ impl Kernel {
         Ok(String::new())
     }
 
+    /// Several agents ask the model at once; see `chat::agents`.
+    fn agents(&mut self, n: Option<&String>) -> Result<String, String> {
+        let n = n.and_then(|n| n.parse().ok()).ok_or("usage: agents <1 to 8>")?;
+        chat::agents(n)?;
+        let mut stopped = false;
+        loop {
+            if let Some(done) = chat::agents_done() {
+                return Ok(format!("({})\n", done.as_str()));
+            }
+            if self.interrupted() && !stopped {
+                chat::stop();
+                stopped = true;
+            }
+            sched::sleep(2);
+        }
+    }
+
     /// Stream the model's answer as it comes.
     fn ask(&mut self, question: &str) -> Result<String, String> {
         chat::ask(question, false)?;
@@ -500,6 +517,7 @@ impl Os for Kernel {
         let rest = || args[1..].join(" ");
         Some(match args[0].as_str() {
             "ask" => self.ask(&rest()),
+            "agents" => self.agents(args.get(1)),
             "su" => self.su(args.get(1).map_or("root", |s| s.as_str())),
             "passwd" => self.passwd(args.get(1)),
             "useradd" => match args.get(1) {

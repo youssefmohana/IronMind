@@ -46,6 +46,7 @@ Same laptop, same Rust code on both sides, medians of several runs. Details are 
 | Kernel | Its own, Rust | Linux, C | NT, C and C++ |
 | Load a 0.5B language model | **0.5 s** | 0.5 s | not measured ¹ |
 | Answers, Qwen2.5-Coder 0.5B | 29.2 tokens/s | 30.2 tokens/s | not measured ¹ |
+| 8 AI agents at once, same model | **59.0 tokens/s** | 34.6 tokens/s, a process each | not measured ¹ |
 | f32 matrix product, all cores | **25.43 GFLOPS** | 24.71 GFLOPS | not measured ¹ |
 | ChaCha20 encryption | **1391.8 MB/s** | 1354.1 MB/s | not measured ¹ |
 | Memory budget for each AI job | Built in, always on | cgroups, set up by hand | Job objects, set up by hand |
@@ -333,6 +334,22 @@ First word  start  ████████████████████�
 Answers     start  ███████████████████▍             18.5 tokens/s
             now    ██████████████████████████████▏  29.2 tokens/s
 ```
+
+### Many agents at once
+
+Agent systems run several conversations against one model at the same time. With `agents 8`, IronMind keeps one copy of the weights and gives each agent its own memory of its conversation. Each pass over the weights then moves up to 8 agents on by a token, so the weights are read once for all of them, where 8 separate programs read them 8 times. [`tools/agents.py`](tools/agents.py) runs the same agents three ways, one round each:
+
+| Agents | Linux, one process each | Linux, one process for all | IronMind, `agents` |
+|---|---|---|---|
+| 1 | 16.8 tokens/s | 4.8 tokens/s | 15.9 tokens/s |
+| 4 | 31.0 tokens/s | 41.8 tokens/s | **41.8 tokens/s** |
+| 8 | 34.6 tokens/s, all done after 11.9 s | 53.9 tokens/s, 7.5 s | **59.0 tokens/s, 6.9 s** |
+
+Tokens per second count every agent's answer together. Each agent asks one of the three questions above, with the same seed everywhere.
+
+**It is also a test.** For each agent, an FNV-1a checksum of its answer must match in all three setups, and it must match the question asked alone. In this run all 13 answers matched byte for byte, IronMind against Linux included. The engine's own test, `agents_answer_as_if_each_asked_alone`, checks the same for 11 agents in groups, with and without sampling.
+
+Linux gets the same gain when one process uses the engine's `ask_all`, as the middle column shows. The difference is what each system does by default: on IronMind every chat goes through the one model job, while on Linux each agent is usually a program of its own. One round on a noisy laptop: the 1-agent row of the middle column is mostly the noise of a single short answer.
 
 <details>
 <summary><b>How IronMind got faster, round by round</b></summary>

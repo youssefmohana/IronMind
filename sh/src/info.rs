@@ -119,6 +119,7 @@ pub const COMMANDS: &[Command] = &[
     system("chat", 3, "[model.gguf]", "load a language model, by default the first in /models"),
     system("app", 3, "<file.wasm | hello> [args] [--mem 16M]", "run a WebAssembly app from /apps"),
     system("ask", 3, "<question>", "ask the loaded model"),
+    system("agents", 3, "<1 to 8>", "several agents ask the loaded model at once, a benchmark and test"),
     system("su", 2, "[user]", "become another user, exit to come back"),
     system("passwd", 2, "[user]", "set a password"),
     system("useradd", 2, "<name>", "add a user with a private home folder (root only)"),

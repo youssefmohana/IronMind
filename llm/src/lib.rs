@@ -120,15 +120,37 @@ pub enum End {
     Full,
 }
 
+/// One conversation: what the model has read in it and where its memory is.
+/// A `Chat` holds one; `Chat::ask_all` answers several at once.
+pub struct Talk {
+    /// Which of the model's memories it uses.
+    slot: usize,
+    rng: Rng,
+    position: usize,
+    /// Every token the model has seen, in order.
+    history: Vec<u32>,
+    /// Tokens that belong before the next question.
+    pending: Vec<u32>,
+    recent: Vec<u32>,
+}
+
+impl Talk {
+    fn new(slot: usize, seed: u64) -> Talk {
+        Talk { slot, rng: Rng(seed | 1), position: 0, history: Vec::new(), pending: Vec::new(), recent: Vec::new() }
+    }
+}
+
+/// Tokens fed one after another from `position` on, in memory `slot`.
+fn places(slot: usize, position: usize) -> [(usize, usize); BATCH] {
+    core::array::from_fn(|j| (slot, position + j))
+}
+
 /// A model and one conversation with it.
 pub struct Chat {
     model: Model,
     tokenizer: Tokenizer,
     settings: Settings,
-    rng: Rng,
-    position: usize,
-    /// Every token the model has seen, in order.
-    history: Vec<u32>,
+    talk: Talk,
     /// Most tokens to draft ahead; 0 turns drafting off.
     drafts: usize,
     /// Answer tokens that came from drafts, so cost no pass of their own.
@@ -136,9 +158,6 @@ pub struct Chat {
     /// Without a clock, always draft up to `drafts`.
     clock: Option<Clock>,
     drafting: Drafting,
-    /// Tokens that belong before the next question.
-    pending: Vec<u32>,
-    recent: Vec<u32>,
     start: u32,
     end: u32,
 }
@@ -161,30 +180,29 @@ impl Chat {
         let special = "the model is not made for chatting";
         let start = tokenizer.find(b"<|im_start|>").ok_or(special)?;
         let end = tokenizer.find(b"<|im_end|>").ok_or(special)?;
-        let rng = Rng(settings.seed | 1);
-        let mut chat =
-            Chat { model, tokenizer, settings, rng, position: 0, history: Vec::new(), drafts: DRAFTS, drafted: 0, clock: None, drafting: Drafting::START, pending: Vec::new(), recent: Vec::new(), start, end };
+        let talk = Talk::new(0, settings.seed);
+        let mut chat = Chat { model, tokenizer, settings, talk, drafts: DRAFTS, drafted: 0, clock: None, drafting: Drafting::START, start, end };
         chat.reset();
         Ok(chat)
     }
 
     /// Forget the conversation.
     pub fn reset(&mut self) {
-        self.position = 0;
-        self.history.clear();
-        self.recent.clear();
-        self.pending.clear();
+        self.talk.position = 0;
+        self.talk.history.clear();
+        self.talk.recent.clear();
+        self.talk.pending.clear();
         self.turn("system", SYSTEM);
     }
 
     /// Add one finished message.
     fn turn(&mut self, role: &str, text: &str) {
-        self.pending.push(self.start);
-        self.tokenizer.encode(role, &mut self.pending);
-        self.tokenizer.encode("\n", &mut self.pending);
-        self.tokenizer.encode(text, &mut self.pending);
-        self.pending.push(self.end);
-        self.tokenizer.encode("\n", &mut self.pending);
+        self.talk.pending.push(self.start);
+        self.tokenizer.encode(role, &mut self.talk.pending);
+        self.tokenizer.encode("\n", &mut self.talk.pending);
+        self.tokenizer.encode(text, &mut self.talk.pending);
+        self.talk.pending.push(self.end);
+        self.tokenizer.encode("\n", &mut self.talk.pending);
     }
 
     /// Rows of the vocabulary scored exactly per token, see `model::SHORTLIST`. 0: all.
@@ -199,33 +217,42 @@ impl Chat {
 
     /// (tokens used, tokens available)
     pub fn usage(&self) -> (usize, usize) {
-        (self.position + self.pending.len(), self.model.context)
+        (self.talk.position + self.talk.pending.len(), self.model.context)
+    }
+
+    /// Reads a question and the start of the answer, so that the scores for the
+    /// answer's first token are in `logits(0)`. Some end if it stopped there.
+    fn read(&mut self, text: &str, step: &mut impl FnMut(Step) -> bool) -> Option<End> {
+        let before = self.talk.pending.len();
+        self.turn("user", text);
+        self.talk.pending.push(self.start);
+        self.tokenizer.encode("assistant", &mut self.talk.pending);
+        self.tokenizer.encode("\n", &mut self.talk.pending);
+        // Leave room for an answer.
+        if self.talk.position + self.talk.pending.len() + 16 > self.model.context {
+            self.talk.pending.truncate(before);
+            return Some(End::Full);
+        }
+
+        // Read the question `BATCH` tokens per pass over the weights.
+        let prompt = core::mem::take(&mut self.talk.pending);
+        for (i, part) in prompt.chunks(BATCH).enumerate() {
+            let last = (i + 1) * BATCH >= prompt.len();
+            self.model.steps_at(part, &places(self.talk.slot, self.talk.position)[..part.len()], last as usize);
+            self.talk.position += part.len();
+            self.talk.history.extend_from_slice(part);
+            if !step(Step::Reading(i * BATCH + part.len(), prompt.len())) {
+                self.close();
+                return Some(End::Stopped);
+            }
+        }
+        None
     }
 
     /// Answer a message. `step` is told about progress and returns false to stop.
     pub fn ask(&mut self, text: &str, mut step: impl FnMut(Step) -> bool) -> End {
-        let before = self.pending.len();
-        self.turn("user", text);
-        self.pending.push(self.start);
-        self.tokenizer.encode("assistant", &mut self.pending);
-        self.tokenizer.encode("\n", &mut self.pending);
-        // Leave room for an answer.
-        if self.position + self.pending.len() + 16 > self.model.context {
-            self.pending.truncate(before);
-            return End::Full;
-        }
-
-        // Read the question `BATCH` tokens per pass over the weights.
-        let prompt = core::mem::take(&mut self.pending);
-        for (i, part) in prompt.chunks(BATCH).enumerate() {
-            let last = (i + 1) * BATCH >= prompt.len();
-            self.model.steps(part, self.position, last as usize);
-            self.position += part.len();
-            self.history.extend_from_slice(part);
-            if !step(Step::Reading(i * BATCH + part.len(), prompt.len())) {
-                self.close();
-                return End::Stopped;
-            }
+        if let Some(end) = self.read(text, &mut step) {
+            return end;
         }
         // Each pass feeds the chosen token and a guess at the next few. The model's
         // own choice after each fed token is drawn as always, and the guesses are kept
@@ -243,22 +270,22 @@ impl Chat {
             }
             let go_on = step(Step::Text(self.tokenizer.bytes(token)));
             self.remember(token);
-            if self.position == self.model.context {
+            if self.talk.position == self.model.context {
                 return End::Full;
             }
-            let start = self.position;
-            self.history.push(token);
+            let start = self.talk.position;
+            self.talk.history.push(token);
             if go_on {
                 let mut limit = self.drafts.min(self.model.context - start - 1);
                 if self.clock.is_some() {
                     limit = self.drafting.best(limit);
                 }
                 let draft = self.draft(limit);
-                self.history.extend(draft);
+                self.talk.history.extend(draft);
             }
-            let fed = self.history.len() - start;
+            let fed = self.talk.history.len() - start;
             let began = self.clock.map(|c| c());
-            self.model.steps(&self.history[start..], start, fed);
+            self.model.steps_at(&self.talk.history[start..], &places(self.talk.slot, start)[..fed], fed);
             if let (Some(clock), Some(began)) = (self.clock, began) {
                 self.drafting.passed(fed, clock().saturating_sub(began));
             }
@@ -272,7 +299,7 @@ impl Chat {
                     break None;
                 }
                 let t = self.choose(slot);
-                if t != self.history[start + kept] {
+                if t != self.talk.history[start + kept] {
                     chosen = Some(t);
                     break None;
                 }
@@ -288,8 +315,8 @@ impl Chat {
                 }
             };
             self.drafting.checked(fed - 1, kept - 1);
-            self.position = start + kept;
-            self.history.truncate(self.position);
+            self.talk.position = start + kept;
+            self.talk.history.truncate(self.talk.position);
             if let Some(end) = end {
                 self.close();
                 return end;
@@ -297,14 +324,82 @@ impl Chat {
         }
     }
 
+    /// Answers each question in a new conversation of its own, all at the same
+    /// time: one pass over the weights moves up to `BATCH` of them on by a token,
+    /// so the weights are read once for all of them. Each answer is exactly what a
+    /// new `Chat` with these settings and `seed` gives for its question. `step(i, text)` gets
+    /// part of answer i and returns false to stop that one. Forgets this chat's own
+    /// conversation.
+    pub fn ask_all(&mut self, questions: &[&str], seed: u64, mut step: impl FnMut(usize, &[u8]) -> bool) -> Vec<End> {
+        let n = questions.len();
+        self.model.set_talks(n);
+        let mut talks: Vec<Talk> = (0..n).map(|slot| Talk::new(slot, seed)).collect();
+        let (mut ends, mut next) = (alloc::vec![None; n], alloc::vec![0; n]);
+        for (i, q) in questions.iter().enumerate() {
+            core::mem::swap(&mut self.talk, &mut talks[i]);
+            self.reset();
+            ends[i] = self.read(q, &mut |_| true);
+            if ends[i].is_none() {
+                next[i] = self.choose(0);
+            }
+            core::mem::swap(&mut self.talk, &mut talks[i]);
+        }
+        loop {
+            let waiting: Vec<usize> = (0..n).filter(|&i| ends[i].is_none()).collect();
+            if waiting.is_empty() {
+                break;
+            }
+            for group in waiting.chunks(BATCH) {
+                let (mut tokens, mut at, mut fed) = (Vec::new(), Vec::new(), Vec::new());
+                for &i in group {
+                    core::mem::swap(&mut self.talk, &mut talks[i]);
+                    let token = next[i];
+                    ends[i] = if self.is_end(token) {
+                        self.close();
+                        Some(End::Finished)
+                    } else {
+                        let go_on = step(i, self.tokenizer.bytes(token));
+                        self.remember(token);
+                        if self.talk.position == self.model.context {
+                            Some(End::Full)
+                        } else if !go_on {
+                            Some(End::Stopped)
+                        } else {
+                            self.talk.history.push(token);
+                            tokens.push(token);
+                            at.push((self.talk.slot, self.talk.position));
+                            fed.push(i);
+                            None
+                        }
+                    };
+                    core::mem::swap(&mut self.talk, &mut talks[i]);
+                }
+                if tokens.is_empty() {
+                    continue;
+                }
+                self.model.steps_at(&tokens, &at, tokens.len());
+                for (j, &i) in fed.iter().enumerate() {
+                    core::mem::swap(&mut self.talk, &mut talks[i]);
+                    self.talk.position += 1;
+                    next[i] = self.choose(j);
+                    core::mem::swap(&mut self.talk, &mut talks[i]);
+                }
+            }
+        }
+        self.model.set_talks(1);
+        self.talk = Talk::new(0, self.settings.seed);
+        self.reset();
+        ends.into_iter().map(|e| e.unwrap_or(End::Finished)).collect()
+    }
+
     fn is_end(&self, token: u32) -> bool {
         token == self.end || self.tokenizer.bytes(token) == b"<|endoftext|>"
     }
 
     fn remember(&mut self, token: u32) {
-        self.recent.push(token);
-        if self.recent.len() > MEMORY {
-            self.recent.remove(0);
+        self.talk.recent.push(token);
+        if self.talk.recent.len() > MEMORY {
+            self.talk.recent.remove(0);
         }
     }
 
@@ -313,7 +408,7 @@ impl Chat {
     /// from the question and from themselves; shorter matches were mostly wrong.
     fn draft(&self, limit: usize) -> Vec<u32> {
         const N: usize = 3;
-        let h = &self.history;
+        let h = &self.talk.history;
         if limit == 0 || h.len() <= N {
             return Vec::new();
         }
@@ -326,8 +421,8 @@ impl Chat {
 
     /// The answer still needs its end marker.
     fn close(&mut self) {
-        self.pending.push(self.end);
-        self.tokenizer.encode("\n", &mut self.pending);
+        self.talk.pending.push(self.end);
+        self.tokenizer.encode("\n", &mut self.talk.pending);
     }
 
     /// Pick the next token from the model's scores after the `slot`-th fed token.
@@ -335,8 +430,8 @@ impl Chat {
         // Unused entries at the end of the vocabulary never make sense.
         let known = self.tokenizer.len();
         let logits = &mut self.model.logits(slot)[..known];
-        for (i, &t) in self.recent.iter().enumerate() {
-            if !self.recent[..i].contains(&t) {
+        for (i, &t) in self.talk.recent.iter().enumerate() {
+            if !self.talk.recent[..i].contains(&t) {
                 let v = &mut logits[t as usize];
                 *v = if *v > 0.0 { *v / self.settings.repeat_penalty } else { *v * self.settings.repeat_penalty };
             }
@@ -358,7 +453,7 @@ impl Chat {
             sum += best[kept].1;
             kept += 1;
         }
-        let mut pick = (self.rng.uniform() + 1.0) / 2.0 * sum;
+        let mut pick = (self.talk.rng.uniform() + 1.0) / 2.0 * sum;
         for &(t, v) in &best[..kept] {
             pick -= v;
             if pick <= 0.0 {

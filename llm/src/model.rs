@@ -75,7 +75,8 @@ pub struct Model {
     /// from half the bytes (see `Matrix::guess_many`); the others score -inf.
     /// 0 scores every row exactly.
     pub shortlist: usize,
-    /// Keys and values of earlier tokens, by layer, shared head, position.
+    /// Keys and values of earlier tokens, by conversation, layer, shared head,
+    /// position. Each conversation (`Talk`) has its own.
     keys: Vec<f32>,
     values: Vec<f32>,
     work: Work,
@@ -224,15 +225,44 @@ impl Model {
     /// earlier positions, reading the weights once. The scores for the token after
     /// each of the last `want` of them are in `logits(0..want)` afterwards.
     pub fn steps(&mut self, tokens: &[u32], position: usize, want: usize) {
+        let places: [(usize, usize); BATCH] = core::array::from_fn(|j| (0, position + j));
+        self.steps_at(tokens, &places[..tokens.len()], want);
+    }
+
+    /// Conversations the model keeps memory for, each `context` tokens long.
+    pub fn talks(&self) -> usize {
+        self.keys.len() / self.per_talk()
+    }
+
+    /// Room for `n` conversations. Their memory starts empty.
+    pub fn set_talks(&mut self, n: usize) {
+        let len = n.max(1) * self.per_talk();
+        for list in [&mut self.keys, &mut self.values] {
+            list.clear();
+            list.resize(len, 0.0);
+        }
+    }
+
+    fn per_talk(&self) -> usize {
+        self.layers.len() * self.shared * self.context * self.head
+    }
+
+    /// As `steps`, for tokens that may belong to different conversations: token j
+    /// is at `places[j]`, (conversation, position), after all earlier positions of
+    /// its conversation. Several conversations share one pass over the weights.
+    pub fn steps_at(&mut self, tokens: &[u32], places: &[(usize, usize)], want: usize) {
         let n = tokens.len();
-        assert!((1..=BATCH).contains(&n) && want <= n && position + n <= self.context);
+        let talks = self.talks();
+        assert!((1..=BATCH).contains(&n) && want <= n && places.len() == n);
+        assert!(places.iter().all(|&(t, p)| t < talks && p < self.context));
+        let per_talk = self.per_talk();
         let (head, width, per_group) = (self.head, self.width, self.heads / self.shared);
         let (group, hidden) = (self.shared * head, self.layers[0].gate.rows);
         let w = &mut self.work;
         for (j, &t) in tokens.iter().enumerate() {
             self.embedding.row(t as usize, &mut w.x[j * width..][..width]);
             for (i, f) in self.frequencies.iter().enumerate() {
-                let (sin, cos) = libm::sincosf((position + j) as f32 * f);
+                let (sin, cos) = libm::sincosf(places[j].1 as f32 * f);
                 w.cos_sin[j * head + i] = cos;
                 w.cos_sin[j * head + head / 2 + i] = sin;
             }
@@ -265,24 +295,24 @@ impl Model {
                     ops::rotate(part, cos_sin);
                 }
             }
-            let at = |g: usize, p: usize| ((layer * self.shared + g) * self.context + p) * head;
-            for j in 0..n {
+            let at = |t: usize, g: usize, p: usize| t * per_talk + ((layer * self.shared + g) * self.context + p) * head;
+            for (j, &(t, p)) in places.iter().enumerate() {
                 for g in 0..self.shared {
                     let from = j * group + g * head;
-                    self.keys[at(g, position + j)..][..head].copy_from_slice(&w.k[from..][..head]);
-                    self.values[at(g, position + j)..][..head].copy_from_slice(&w.v[from..][..head]);
+                    self.keys[at(t, g, p)..][..head].copy_from_slice(&w.k[from..][..head]);
+                    self.values[at(t, g, p)..][..head].copy_from_slice(&w.v[from..][..head]);
                 }
             }
             w.mixed[..n * width].fill(0.0);
-            for j in 0..n {
+            for (j, &(t, p)) in places.iter().enumerate() {
                 // Each token sees itself and the tokens before it.
-                let scores = &mut w.scores[..=position + j];
+                let scores = &mut w.scores[..=p];
                 let (q, mixed) = (&w.q[j * width..][..width], &mut w.mixed[j * width..][..width]);
                 for (i, (q, out)) in q.chunks_exact(head).zip(mixed.chunks_exact_mut(head)).enumerate() {
                     let (g, seen) = (i / per_group, scores.len() * head);
-                    ops::dots(q, &self.keys[at(g, 0)..][..seen], scores);
+                    ops::dots(q, &self.keys[at(t, g, 0)..][..seen], scores);
                     ops::softmax(scores, shrink);
-                    ops::mix(scores, &self.values[at(g, 0)..][..seen], out);
+                    ops::mix(scores, &self.values[at(t, g, 0)..][..seen], out);
                 }
             }
             let mixed = core::mem::take(&mut w.mixed);
