@@ -250,7 +250,7 @@ pub fn init(desktop: Option<extern "C" fn() -> !>) {
     });
 }
 
-/// Start the shell sessions. Each has its own memory, see `memory::SESSION_HEAP`.
+/// Start the shell sessions. Each has its own memory, see `memory::session_size`.
 pub fn start_sessions(entry: extern "C" fn() -> !) {
     SESSION_ENTRY.store(entry as usize, Ordering::Relaxed);
     for slot in FIRST_SESSION..SLOTS {
@@ -535,8 +535,8 @@ fn wake_supervisor() {
 pub fn submit(kind: jobs::Kind, priority: Priority, mem: usize) -> Result<u32, &'static str> {
     let user = current_user();
     // Leave room for the pool's own alignment and bookkeeping.
-    if mem > memory::pool_usage().size.saturating_sub(64 << 10) {
-        return Err("budget is larger than the whole AI memory pool (see 'mem')");
+    if mem > memory::pool_largest().saturating_sub(64 << 10) {
+        return Err("budget is larger than the AI memory pool's largest block (see 'mem')");
     }
     let id = SCHED.with(|s| {
         let id = s.next_id;

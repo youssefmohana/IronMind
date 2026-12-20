@@ -142,10 +142,20 @@ One core runs every task; the others are helpers that join in on matrix math and
 
 | Region | Who uses it | Limit |
 |---|---|---|
-| Kernel heap | Drivers, file system, scheduler, the desktop's four screen buffers | Fixed at boot |
-| Session arenas | Each shell, so a crash restarts only that shell | 2 sessions |
-| AI job pool | One arena per job, opened at its budget and closed in one step when it ends | Everything else, about 1.8 GB of 2 GB |
+| Kernel heap | Drivers, file system, scheduler, the desktop's four screen buffers | 1/64 of the PC's memory (32 to 256 MB), plus the screen buffers |
+| Session arenas | Each shell, so a crash restarts only that shell | 2 shells, each 1/32 of the PC's memory (48 to 512 MB) |
+| AI job pool | One arena per job, opened at its budget and closed in one step when it ends | Everything else, from up to 8 separate blocks of free memory |
 | Model weights | Allocated inside the chat job's arena, in 1 GB pages | Counted in its budget |
+
+Nothing is sized for one machine: IronMind reads the firmware's memory map at boot and sizes everything from it. Measured in QEMU:
+
+| PC memory | Kernel heap | Each shell | AI job pool | Largest single job |
+|---|---|---|---|---|
+| 1 GB | 47 MB | 48 MB | 817 MB | 791 MB |
+| 2 GB | 47 MB | 62 MB | 1813 MB | 1786 MB |
+| 4 GB | 78 MB | 126 MB | 3705 MB, across several blocks | 1627 MB |
+
+The kernel heap includes the desktop's screen buffers, about 15 MB at QEMU's screen size. The `mem` command shows these numbers on any PC.
 
 ### A language model answering
 

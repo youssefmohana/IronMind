@@ -142,7 +142,8 @@ fn run_command(line: &str, out: &mut String) -> Result<(), &'static str> {
             let (k, p) = (memory::kernel_usage(), memory::pool_usage());
             say!(out, "kernel heap   {:>6} KB used of {:>6} MB", k.used >> 10, k.size >> 20);
             say!(out, "AI job pool   {:>6} MB used of {:>6} MB", p.used >> 20, p.size >> 20);
-            say!(out, "each shell    {:>6} MB of its own", memory::SESSION_HEAP >> 20);
+            say!(out, "largest job   {:>6} MB", memory::pool_largest() >> 20);
+            say!(out, "each shell    {:>6} MB of its own", memory::session_size() >> 20);
         }
         Some("cpu") => {
             let simd = if ai::simd::detect() { "AVX2" } else { "SSE" };

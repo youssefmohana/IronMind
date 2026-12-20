@@ -15,10 +15,26 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use linked_list_allocator::Heap;
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned, MemoryType};
 
-const KERNEL_HEAP: usize = 32 << 20;
-/// Memory of each shell session, apart from the kernel and the AI jobs.
-pub const SESSION_HEAP: usize = 48 << 20;
 const PAGE: usize = 4096;
+const MB: usize = 1 << 20;
+/// The AI pool takes up to this many separate blocks of free memory.
+/// shortcut: blocks past the 8 largest stay unused, raise it if a PC's map is that broken up.
+const MAX_POOLS: usize = 8;
+/// Blocks smaller than this are not worth a pool of their own.
+const MIN_POOL: usize = 16 * MB;
+/// Memory of each shell session, apart from the kernel and the AI jobs. Set at boot.
+static SESSION_HEAP: AtomicUsize = AtomicUsize::new(0);
+
+/// Kernel heap and shell memory grow with the PC: a fixed share of all its
+/// memory, never under the minimum IronMind needs, never wastefully large.
+fn share(total: usize, part: usize, min: usize, max: usize) -> usize {
+    (total / part).clamp(min, max) & !(PAGE - 1)
+}
+
+/// Memory of each shell session.
+pub fn session_size() -> usize {
+    SESSION_HEAP.load(Ordering::Relaxed)
+}
 
 struct Arena {
     heap: Heap,
@@ -32,7 +48,9 @@ impl Arena {
 }
 
 static KERNEL: Global<Heap> = Global::new(Heap::empty());
-static POOL: Global<Heap> = Global::new(Heap::empty());
+const NO_HEAP: Heap = Heap::empty();
+/// Largest block first.
+static POOLS: Global<[Heap; MAX_POOLS]> = Global::new([NO_HEAP; MAX_POOLS]);
 /// Jobs first, then sessions.
 static ARENAS: Global<[Arena; MAX_JOBS + SESSIONS]> = Global::new([Arena::EMPTY; MAX_JOBS + SESSIONS]);
 /// Arena of the running job, or `NO_ARENA` while a kernel task runs.
@@ -87,26 +105,43 @@ pub fn set_current(arena: usize) {
     CURRENT.store(arena, Ordering::Relaxed);
 }
 
-/// Take over the largest block of free memory. The firmware's own page tables
+/// Take over the PC's free memory, however much it has and however it is split.
+/// The kernel and the shells go at the start of the largest block; the rest of it
+/// and the other large blocks become the AI pool. The firmware's own page tables
 /// and descriptor tables stay in use, so its memory is left alone.
 /// `graphics` is extra kernel memory for the desktop.
 pub fn init(map: &MemoryMapOwned, graphics: usize) {
-    let kernel = KERNEL_HEAP + graphics.next_multiple_of(PAGE);
-    let best = map
-        .entries()
-        .filter(|d| d.ty == MemoryType::CONVENTIONAL && d.phys_start >= 1 << 20)
-        .max_by_key(|d| d.page_count)
-        .expect("no free memory");
-    let (start, size) = (best.phys_start as usize, best.page_count as usize * PAGE);
-    let sessions = SESSIONS * SESSION_HEAP;
-    assert!(size >= kernel + sessions + KERNEL_HEAP, "not enough memory for IronMind");
+    let mut blocks = [(0usize, 0usize); MAX_POOLS];
+    let mut total = 0;
+    for d in map.entries().filter(|d| d.ty == MemoryType::CONVENTIONAL && d.phys_start >= 1 << 20) {
+        let block = (d.phys_start as usize, d.page_count as usize * PAGE);
+        total += block.1;
+        // Keep the largest blocks, largest first.
+        if let Some(i) = blocks.iter().position(|b| block.1 > b.1) {
+            blocks.copy_within(i..MAX_POOLS - 1, i + 1);
+            blocks[i] = block;
+        }
+    }
+    let kernel = share(total, 64, 32 * MB, 256 * MB) + graphics.next_multiple_of(PAGE);
+    let session = share(total, 32, 48 * MB, 512 * MB);
+    SESSION_HEAP.store(session, Ordering::Relaxed);
+    let (start, size) = blocks[0];
+    let own = kernel + SESSIONS * session;
+    assert!(size >= own + MIN_POOL, "not enough memory for IronMind: {} MB free in one block, needs {} MB", size / MB, (own + MIN_POOL) / MB);
+    blocks[0] = (start + own, size - own);
     unsafe {
         KERNEL.with(|h| h.init(start as *mut u8, kernel));
-        POOL.with(|h| h.init((start + kernel + sessions) as *mut u8, size - kernel - sessions));
+        POOLS.with(|pools| {
+            for (heap, &(at, len)) in pools.iter_mut().zip(&blocks) {
+                if len >= MIN_POOL {
+                    heap.init(at as *mut u8, len);
+                }
+            }
+        });
     }
     ARENAS.with(|a| {
         for n in 0..SESSIONS {
-            a[MAX_JOBS + n] = Arena { start: start + kernel + n * SESSION_HEAP, size: SESSION_HEAP, ..Arena::EMPTY };
+            a[MAX_JOBS + n] = Arena { start: start + kernel + n * session, size: session, ..Arena::EMPTY };
         }
     });
     for n in 0..SESSIONS {
@@ -130,7 +165,9 @@ fn arena_layout(size: usize) -> Option<Layout> {
 /// Give arena `i` its budget. Returns false if the pool has no block that large.
 pub fn open_arena(i: usize, size: usize) -> bool {
     let Some(layout) = arena_layout(size) else { return false };
-    let p = POOL.with(|h| take(h, layout));
+    let p = POOLS.with(|pools| {
+        pools.iter_mut().filter(|h| h.size() > 0).map(|h| take(h, layout)).find(|p| !p.is_null()).unwrap_or(null_mut())
+    });
     if p.is_null() {
         return false;
     }
@@ -148,7 +185,11 @@ pub fn close_arena(i: usize) {
         (old.start, old.size)
     });
     if let (Some(p), Some(layout)) = (NonNull::new(start as *mut u8), arena_layout(size)) {
-        POOL.with(|h| unsafe { h.deallocate(p, layout) });
+        POOLS.with(|pools| {
+            if let Some(h) = pools.iter_mut().find(|h| (h.bottom() as usize..h.top() as usize).contains(&start)) {
+                unsafe { h.deallocate(p, layout) };
+            }
+        });
     }
 }
 
@@ -164,6 +205,11 @@ pub struct Usage {
 pub fn kernel_usage() -> Usage {
     KERNEL.with(|h| Usage { used: h.used(), size: h.size() })
 }
+/// All pool blocks together.
 pub fn pool_usage() -> Usage {
-    POOL.with(|h| Usage { used: h.used(), size: h.size() })
+    POOLS.with(|pools| Usage { used: pools.iter().map(|h| h.used()).sum(), size: pools.iter().map(|h| h.size()).sum() })
+}
+/// The largest budget one job can ever get: the size of the largest pool block.
+pub fn pool_largest() -> usize {
+    POOLS.with(|pools| pools.iter().map(|h| h.size()).max().unwrap_or(0))
 }
