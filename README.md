@@ -459,6 +459,7 @@ Each step needs the one before:
 
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
 - [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
+- [ ] **Faster than Linux on one chat:** loading ties at 0.5 s, and answers run at 29.2 tokens/s against Linux's 30.2. Goal: clearly ahead on both, in repeated runs.
 - [ ] **Programs:** built-in jobs in user mode too, and a system call interface for programs written in Rust.
 - [ ] **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
 - [ ] **Network:** a driver for virtual machines, TCP/IP, then downloads.
