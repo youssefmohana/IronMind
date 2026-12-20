@@ -784,8 +784,10 @@ pub struct Crc(u32);
 impl Crc {
     pub const START: Crc = Crc(!0);
     pub fn add(&mut self, data: &[u8]) {
+        let (folded, done) = fold::fold(data, self.0);
+        let data = &data[done..];
         let t = &CRC_TABLES;
-        let mut c = self.0;
+        let mut c = folded;
         let mut eights = data.chunks_exact(8);
         for b in &mut eights {
             let low = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -840,6 +842,8 @@ pub fn crc32(data: &[u8]) -> u32 {
     crc.add(data);
     !crc.0
 }
+
+mod fold;
 
 #[cfg(test)]
 mod tests;

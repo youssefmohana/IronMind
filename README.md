@@ -87,28 +87,37 @@ In IronMind, type `run bench --mem 256M`, or open the Benchmark app in the dock 
 
 ### A language model: Qwen2.5-Coder 0.5B
 
-Three questions, three runs back to back in one session, medians of the answers. Both use the same settings, so drafting and sampling behave the same:
+Three questions per run, four runs each, medians. Both use the same settings, so drafting and sampling behave the same. IronMind runs with KVM in Docker in WSL2, with the desktop on; Linux runs in WSL2 with the model file already in its cache:
 
-| | Loading | First word | Answers | Before round 5 |
+| | Loading | First word | Answers | Round 5 |
 |---|---|---|---|---|
-| Linux, 8 threads | 0.9 s | 0.34 s | 28.0 tokens/s | 25.8 |
-| Linux, 8 threads, every vocabulary row exact | 1.4 s | 0.34 s | 26.1 tokens/s | |
-| IronMind, 8 cores, with the desktop | 2.0 s | 0.35 s | 23.0 tokens/s | 21.9 |
+| Linux, 8 threads | **0.5 s** | **0.21 s** | **30.2** tokens/s | 0.9 s, 28.0 |
+| IronMind, 8 cores, with the desktop | **0.5 s** | 0.22 s | 29.2 tokens/s | 2.0 s, 23.0 |
 
-The laptop slowed down during this run: Linux loaded in 0.6 s at the start and in 1.0 s by the end. In its fastest round Linux answered at 36.0 tokens/s and IronMind at 26.3.
+In the three runs the laptop left alone, IronMind loaded in 0.4 to 0.5 s and answered at 28 to 32 tokens/s, Linux at 0.4 to 0.6 s and 29 to 34. Within this laptop's noise, the two now tie.
 
 What changed during this work, on IronMind:
 
 ```text
 Loading     start  ██████████████████████████████▏  6.2 s
-            now    ██████▍                          1.3 to 2.2 s   (0.5 s in round 4)
+            round 5 █████████▋                      2.0 s
+            now    ██▍                              0.4 to 0.5 s
 First word  start  ██████████████████████████████▏  about 0.8 s
-            now    █████████████▏                   0.35 s         (0.21 s on a quiet machine)
-Answers     start  ████████████████████▏            18.5 tokens/s
-            now    ██████████████████████████████▏  23.0 to 28.5 tokens/s
+            now    ████████▎                        0.22 s
+Answers     start  ███████████████████▍             18.5 tokens/s
+            now    ██████████████████████████████▏  29.2 tokens/s
 ```
 
-**Where IronMind stands.** The first word ties with Linux. Answers and loading are behind: Linux gained more from round 5 than IronMind did. Two IronMind costs are already fixed: picking the 256 rows now uses integer steps only, and the exact rows run on one core instead of starting 512 multi-core jobs per token. What remains is not measured yet. Candidates: the packed weights take more arithmetic per byte than 8-bit ones, so the 8 virtual cores of a nested virtual machine on 6 real ones matter more, and loading now converts Q4_K factors with software floats.
+**Round 6: loading four times faster.** Measured inside IronMind, loading spent its time on one core while the others waited. Each fix keeps every weight the same, and the answers to the test questions stayed byte for byte the same:
+
+- **Checksum:** every file read is checked with CRC-32. It now folds 64 bytes a step with carry-less multiplication (PCLMULQDQ, the method zlib and Linux use) instead of tables: 0.20 s became 0.03 s.
+- **Order of factors:** a second pass put each matrix's factors in the order the assembly reads them, on one core. Conversion now writes them in that order directly, on every core: 0.23 s saved.
+- **Clearing memory:** about 400 MB of new matrices were filled with zeros, then overwritten. They are now left as they are until converted, which fills every value: 0.17 s saved. The two 1 MB read buffers are kept from one matrix to the next.
+- **Q6_K:** one integer division per weight became a multiplication by a rounded-up inverse, exact for every value Q6_K can hold (checked for every divisor). The vocabulary split now runs without bounds checks. On one core, the two formats went from 1.1 s to 0.67 s.
+
+Linux gains from the last three as well, since it runs the same engine.
+
+**Answers:** IronMind keeps the model in 1 GB pages, and the host backs its memory with 2 MB pages, so the nested virtual machine costs little. Both systems read about 375 MB of weights per token from memory, close to what this laptop's memory delivers, so neither can go much faster without reading fewer bytes.
 
 **Bytes per token, the limit on both systems.** Every token reads the weights from memory, at 15 to 17 GB/s on this laptop. Round 5 cuts what it reads from 556 MB to about 375 MB, without changing a single weight:
 

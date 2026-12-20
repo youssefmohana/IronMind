@@ -280,3 +280,34 @@ fn drafting_follows_its_costs() {
     slow.kept = 0.97;
     assert!(slow.best(4) > 0, "nearly sure drafts pay even there");
 }
+
+/// Where loading time goes, per number format, on one core. MODEL=path.
+#[test]
+#[ignore]
+fn load_profile() {
+    let Ok(path) = std::env::var("MODEL") else { return };
+    let bytes = std::fs::read(path).unwrap();
+    let mut src = Memory(&bytes, 0);
+    let mut s = gguf::Stream::new(&mut src);
+    let t = std::time::Instant::now();
+    let h = gguf::read_header(&mut s, true).unwrap();
+    println!("header {:?}", t.elapsed());
+    let mut per: std::collections::BTreeMap<u32, (std::time::Duration, usize)> = Default::default();
+    for tensor in &h.tensors {
+        let (cols, rows) = (tensor.cols, tensor.rows);
+        if rows < 2 {
+            continue;
+        }
+        let t = std::time::Instant::now();
+        tensor.matrix(&mut s, rows, cols).unwrap();
+        let e = per.entry(tensor.format()).or_default();
+        e.0 += t.elapsed();
+        e.1 += rows * cols;
+    }
+    for (f, (d, n)) in per {
+        println!("format {f}: {:?} for {} M values, {:.1} ns each", d, n >> 20, d.as_nanos() as f64 / n as f64);
+    }
+    let t = std::time::Instant::now();
+    let _ = tokenizer::Tokenizer::new(&h.tokens, &h.token_types, &h.merges).unwrap();
+    println!("tokenizer {:?}", t.elapsed());
+}

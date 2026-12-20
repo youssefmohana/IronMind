@@ -463,3 +463,38 @@ fn find_speed() {
     let each = t.elapsed();
     println!("20400 entries: one pass {one:?} ({hits} hits), folder by folder {each:?} ({found} hits)");
 }
+
+#[test]
+fn folded_crc_matches_bit_by_bit() {
+    // The definition, one bit at a time.
+    fn slow(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    let mut seed = 7u64;
+    let data: Vec<u8> = (0..5000)
+        .map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u8
+        })
+        .collect();
+    // Lengths below, at and past each step of the folding, at odd starts.
+    for len in [0, 1, 15, 16, 63, 64, 65, 79, 80, 127, 128, 129, 191, 192, 255, 256, 1000, 4096, 4999] {
+        for start in [0, 1, 3] {
+            let part = &data[start..(start + len).min(data.len())];
+            assert_eq!(crc32(part), slow(part), "{len} bytes from {start}");
+        }
+    }
+    // Added in pieces, as files are read.
+    let mut c = Crc::START;
+    for piece in data.chunks(777) {
+        c.add(piece);
+    }
+    assert_eq!(!c.0, slow(&data));
+}

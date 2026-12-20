@@ -6,12 +6,12 @@
 //! the file. Others become 8-bit on the way in: exact for Q4_0, Q5_0 and Q8_0, a
 //! little less precise for Q6_K.
 
-use crate::ops::{Matrix, Packed, BLOCK};
+use crate::ops::{slot, Matrix, Packed, BLOCK};
 use ai::parallel::for_pieces_beside;
 use crate::tokenizer::Strings;
 use crate::Error;
 use alloc::string::{String, ToString};
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 /// A model file, read from start to end.
 pub trait Source {
@@ -29,6 +29,9 @@ const DAMAGED: Error = "the model file is damaged";
 pub struct Stream<'a, S: Source> {
     src: &'a mut S,
     buf: Vec<u8>,
+    /// For `Tensor::matrix`: kept from one matrix to the next, so that they are
+    /// cleared once rather than for every matrix.
+    spare: [Vec<u8>; 2],
     at: usize,
     /// Bytes handed out so far.
     pub pos: u64,
@@ -38,7 +41,7 @@ pub struct Stream<'a, S: Source> {
 impl<'a, S: Source> Stream<'a, S> {
     pub fn new(src: &'a mut S) -> Self {
         let size = src.size();
-        Stream { src, buf: Vec::new(), at: 0, pos: 0, size }
+        Stream { src, buf: Vec::new(), spare: [Vec::new(), Vec::new()], at: 0, pos: 0, size }
     }
 
     pub fn read(&mut self, mut out: &mut [u8]) -> Result<(), Error> {
@@ -131,6 +134,13 @@ pub struct Tensor {
     pub rows: usize,
     format: u32,
     offset: u64,
+}
+
+impl Tensor {
+    #[cfg(test)]
+    pub fn format(&self) -> u32 {
+        self.format
+    }
 }
 
 impl Header {
@@ -338,13 +348,14 @@ impl Tensor {
         }
         let (n, format) = (rows * cols, self.format);
         let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: None };
+        // Not cleared first: converting fills every value, see `fill`.
         if packs(format, cols) {
             m.packed = Some(Packed {
-                nibbles: vec![0; n / 2],
-                high: if format == 6 { vec![0; n / BLOCK] } else { Vec::new() },
-                low: if format == 8 { vec![0; n / 2] } else { Vec::new() },
-                factors: vec![0.0; n / BLOCK],
-                offsets: if format == 12 { vec![0.0; n / BLOCK] } else { Vec::new() },
+                nibbles: room(true, n / 2),
+                high: room(format == 6, n / BLOCK),
+                low: room(format == 8, n / 2),
+                factors: room(true, n / BLOCK),
+                offsets: room(format == 12, n / BLOCK),
                 times: match format {
                     2 => [1, 8],
                     6 => [1, 16],
@@ -353,15 +364,20 @@ impl Tensor {
                 },
             });
         } else {
-            (m.data, m.scales) = (vec![0; n], vec![0.0; n / BLOCK]);
+            (m.data, m.scales) = (room(true, n), room(true, n / BLOCK));
         }
-        let out = Out::new(&mut m);
+        let out = Out::new(&mut m, cols / BLOCK);
         // Read about 1 MB at a time and convert it on every core, 64 groups to a
         // piece, while this core reads the next megabyte.
         let per_read = ((1 << 20) / bytes).min(groups).max(1);
         let (count, total) = (groups.div_ceil(per_read), groups * bytes);
         let len = |k: usize| (total - k * per_read * bytes).min(per_read * bytes);
-        let (mut raw, mut next) = (vec![0u8; per_read * bytes], vec![0u8; per_read * bytes]);
+        let [mut raw, mut next] = core::mem::take(&mut s.spare);
+        for b in [&mut raw, &mut next] {
+            if b.len() < per_read * bytes {
+                b.resize(per_read * bytes, 0);
+            }
+        }
         s.read(&mut raw[..len(0)])?;
         for k in 0..count {
             // (first group, its bytes), 64 groups to a piece.
@@ -381,13 +397,17 @@ impl Tensor {
                     read = s.read(&mut next[..len(k + 1)]);
                 }
             });
-            read?;
             drop(pieces);
             core::mem::swap(&mut raw, &mut next);
+            if let Err(e) = read {
+                s.spare = [raw, next];
+                return Err(e);
+            }
         }
-        if let Some(p) = &mut m.packed {
-            p.arrange(cols / BLOCK);
-        }
+        s.spare = [raw, next];
+        // SAFETY: every group was converted, and `convert` writes every value of
+        // every list a format has.
+        unsafe { fill(&mut m, n) };
         Ok(m)
     }
 }
@@ -397,8 +417,41 @@ fn packs(format: u32, cols: usize) -> bool {
     matches!(format, 2 | 6 | 8 | 12) && (cols / BLOCK) % 4 == 0
 }
 
+/// An empty list with room for `len` values, or none if it is not used.
+fn room<T>(used: bool, len: usize) -> Vec<T> {
+    if used { Vec::with_capacity(len) } else { Vec::new() }
+}
+
+/// Marks the lists of a converted matrix of `n` weights as filled.
+///
+/// # Safety
+/// Every value the lists were made with room for has been written.
+unsafe fn fill(m: &mut Matrix, n: usize) {
+    unsafe fn full<T>(v: &mut Vec<T>, len: usize) {
+        if v.capacity() > 0 {
+            debug_assert!(v.capacity() >= len);
+            // SAFETY: as the caller promised.
+            unsafe { v.set_len(len) };
+        }
+    }
+    // SAFETY: as the caller promised.
+    unsafe {
+        full(&mut m.data, n);
+        full(&mut m.scales, n / BLOCK);
+        if let Some(p) = &mut m.packed {
+            full(&mut p.nibbles, n / 2);
+            full(&mut p.high, n / BLOCK);
+            full(&mut p.low, n / 2);
+            full(&mut p.factors, n / BLOCK);
+            full(&mut p.offsets, n / BLOCK);
+        }
+    }
+}
+
 /// Where converted groups go, for cores that each write their own groups.
 struct Out {
+    /// Blocks in a row, for the order `Packed` keeps its factors in.
+    row: usize,
     data: *mut i8,
     scales: *mut f32,
     nibbles: *mut u8,
@@ -412,14 +465,16 @@ struct Out {
 unsafe impl Sync for Out {}
 
 impl Out {
-    fn new(m: &mut Matrix) -> Out {
+    fn new(m: &mut Matrix, row: usize) -> Out {
         // Null for lists the matrix does not use, which `convert` relies on.
-        fn at<T>(v: &mut [T]) -> *mut T {
-            if v.is_empty() { core::ptr::null_mut() } else { v.as_mut_ptr() }
+        // The lists are empty, with room for all their values.
+        fn at<T>(v: &mut Vec<T>) -> *mut T {
+            if v.capacity() == 0 { core::ptr::null_mut() } else { v.as_mut_ptr() }
         }
         let mut none = Packed::default();
         let p = m.packed.as_mut().unwrap_or(&mut none);
         Out {
+            row,
             data: at(&mut m.data),
             scales: at(&mut m.scales),
             nibbles: at(&mut p.nibbles),
@@ -427,6 +482,31 @@ impl Out {
             low: at(&mut p.low),
             factors: at(&mut p.factors),
             offsets: at(&mut p.offsets),
+        }
+    }
+
+    /// Block `b`'s factor or offset, where `Packed` keeps it: in `slot` order.
+    ///
+    /// # Safety
+    /// As for `convert`.
+    unsafe fn put(&self, list: *mut f32, b: usize, v: f32) {
+        let (row, at) = (b / self.row, b % self.row);
+        // SAFETY: the block lies within the matrix, and only this call writes it.
+        unsafe { list.add(row * self.row + slot(at, self.row)).write(v) };
+    }
+
+    /// Block `b`'s fifth bits, laid out in pairs of blocks as `Packed` keeps them:
+    /// bits 0-15 of A, of B, then bits 16-31 of A, of B. Each block writes its own
+    /// halves, so the two blocks of a pair may be converted on different cores.
+    ///
+    /// # Safety
+    /// As for `convert`.
+    unsafe fn put_high(&self, b: usize, bits: u32) {
+        let halves = self.high.cast::<u16>().wrapping_add(b / 2 * 4 + b % 2);
+        // SAFETY: the pair lies within the list, and only this call writes these halves.
+        unsafe {
+            halves.write(bits as u16);
+            halves.add(2).write((bits >> 16) as u16);
         }
     }
 
@@ -443,14 +523,30 @@ impl Out {
         // SAFETY: as the caller promised, and each format fills only the lists it has.
         unsafe {
             match format {
-                2 if self.data.is_null() => q4_0_packed(b, part(self.nibbles, g, values / 2), part(self.factors, g, 1)),
+                2 if self.data.is_null() => {
+                    let mut f = [0.0];
+                    q4_0_packed(b, part(self.nibbles, g, values / 2), &mut f);
+                    self.put(self.factors, g, f[0]);
+                }
                 6 if self.data.is_null() => {
-                    q5_0_packed(b, part(self.nibbles, g, values / 2), part(self.high, g, 1), part(self.factors, g, 1))
+                    let (mut h, mut f) = ([0], [0.0]);
+                    q5_0_packed(b, part(self.nibbles, g, values / 2), &mut h, &mut f);
+                    self.put(self.factors, g, f[0]);
+                    self.put_high(g, h[0]);
                 }
                 8 if self.data.is_null() => {
-                    q8_0_split(b, part(self.nibbles, g, values / 2), part(self.low, g, values / 2), part(self.factors, g, 1))
+                    let mut f = [0.0];
+                    q8_0_split(b, part(self.nibbles, g, values / 2), part(self.low, g, values / 2), &mut f);
+                    self.put(self.factors, g, f[0]);
                 }
-                12 => q4_k(b, part(self.nibbles, g, values / 2), part(self.factors, g, 8), part(self.offsets, g, 8)),
+                12 => {
+                    let (mut f, mut o) = ([0.0; 8], [0.0; 8]);
+                    q4_k(b, part(self.nibbles, g, values / 2), &mut f, &mut o);
+                    for i in 0..8 {
+                        self.put(self.factors, g * 8 + i, f[i]);
+                        self.put(self.offsets, g * 8 + i, o[i]);
+                    }
+                }
                 2 => q4_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
                 6 => q5_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
                 8 => q8_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
@@ -512,11 +608,15 @@ fn q5_0_packed(b: &[u8], nibbles: &mut [u8], high: &mut [u32], factors: &mut [f3
 /// 8-bit values v = 16 h + l, with h kept as q = h + 8 and l in `low`.
 fn q8_0_split(b: &[u8], nibbles: &mut [u8], low: &mut [u8], factors: &mut [f32]) {
     factors[0] = half(b);
-    let v = &b[2..34];
+    // Fixed sizes, so the loop has no bounds checks and becomes vector code.
+    let v: &[u8; 32] = b[2..34].try_into().expect("a Q8_0 block");
+    let (nibbles, low): (&mut [u8; 16], &mut [u8; 16]) =
+        (nibbles.try_into().expect("16 bytes"), low.try_into().expect("16 bytes"));
     for i in 0..16 {
-        let (a, c) = (v[i] as i8, v[i + 16] as i8);
-        nibbles[i] = ((a >> 4) + 8) as u8 | (((c >> 4) + 8) as u8) << 4;
-        low[i] = a as u8 & 15 | (c as u8 & 15) << 4;
+        let (a, c) = (v[i], v[i + 16]);
+        // (a >> 4) + 8 on the signed value is the top 4 bits with the sign bit flipped.
+        nibbles[i] = (a ^ 0x80) >> 4 | (c ^ 0x80) & 0xF0;
+        low[i] = a & 15 | c << 4;
     }
 }
 
@@ -567,10 +667,29 @@ fn q6_k(b: &[u8], out: &mut [i8], scales: &mut [f32]) {
     for (g, part) in wide.chunks_exact(BLOCK).enumerate() {
         let max = part.iter().map(|v| v.abs()).max().unwrap_or(0).max(1);
         scales[g] = scale * max as f32 / 127.0;
-        for (o, v) in out[g * BLOCK..].iter_mut().zip(part) {
-            // Rounded division.
-            *o = ((v * 254 + max * v.signum()) / (2 * max)) as i8;
+        let divide = Divide::new(2 * max as u32);
+        for (o, &v) in out[g * BLOCK..][..BLOCK].iter_mut().zip(part) {
+            // Rounded division: (254 |v| + max) / (2 max), with the sign of v.
+            let q = divide.by(v.unsigned_abs() * 254 + max as u32) as i32;
+            *o = (if v < 0 { -q } else { q }) as i8;
         }
+    }
+}
+
+/// Division by a fixed number up to 2^13, for numbers below 2^21, as a
+/// multiplication: exact, since 2^(21 + 14) / d is rounded up and 2^14 > d
+/// (Granlund and Montgomery). Q6_K's values reach 32 * 128 = 4096, so the
+/// numbers stay below 4096 * 255 < 2^21 and the divisor at most 8192.
+struct Divide(u64);
+
+impl Divide {
+    fn new(d: u32) -> Self {
+        debug_assert!((1..=1 << 13).contains(&d));
+        Divide((1u64 << 35).div_ceil(d as u64))
+    }
+    fn by(&self, n: u32) -> u32 {
+        debug_assert!(n < 1 << 21);
+        ((n as u64 * self.0) >> 35) as u32
     }
 }
 
@@ -582,6 +701,32 @@ pub fn unpack_name(name: &str) -> Option<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn division_by_multiplication_is_exact() {
+        for d in 1..=1 << 13 {
+            let divide = Divide::new(d);
+            // Every quotient's edges, and the largest number.
+            for q in 0..=((1u32 << 21) - 1) / d {
+                for n in [q * d, (q * d + d - 1).min((1 << 21) - 1)] {
+                    assert_eq!(divide.by(n), n / d, "{n} / {d}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn q8_0_split_keeps_every_value() {
+        let mut b = vec![0u8, 0x3C];
+        b.extend((0..32).map(|i| (i * 8 + 3) as u8));
+        let (mut nibbles, mut low, mut factor) = ([0u8; 16], [0u8; 16], [0.0]);
+        q8_0_split(&b, &mut nibbles, &mut low, &mut factor);
+        for i in 0..32 {
+            let (h, l) = if i < 16 { (nibbles[i] & 15, low[i] & 15) } else { (nibbles[i - 16] >> 4, low[i - 16] >> 4) };
+            assert_eq!((h as i32 - 8) * 16 + l as i32, b[2 + i] as i8 as i32, "value {i}");
+        }
+    }
 
     #[test]
     fn half_precision() {
