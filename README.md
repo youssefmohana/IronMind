@@ -454,6 +454,7 @@ Earlier rounds, all still in place:
 Each step needs the one before:
 
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
+- [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
 - [ ] **Programs:** built-in jobs in user mode too, and a system call interface for programs written in Rust.
 - [ ] **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
 - [ ] **Network:** a driver for virtual machines, TCP/IP, then downloads.
