@@ -436,15 +436,13 @@ Earlier rounds, all still in place:
 
 Each step needs the one before:
 
-1. **Programs:** user mode is in, for Windows programs. Next: built-in jobs in user mode too, and a system call interface for programs written in Rust.
-2. **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
-3. **Network:** a driver for virtual machines, TCP/IP, then downloads.
-4. **Packages:** install, update and remove programs, like `pacman`.
-5. **Tasks on all processor cores.**
-6. **Real PCs:** USB, partitions, HD Audio, and an installer.
-7. **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
-8. **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
-
-## Who makes it
-
-IronMind is designed and directed by **Youssef A. Mehanna**, with much of the code written together with Claude, an AI model by Anthropic. Every change is checked by booting IronMind in QEMU and running its system tests, and every number in this README was measured, with the method next to it. Where something is not measured yet, the README says so.
+- [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
+- [ ] **Programs:** built-in jobs in user mode too, and a system call interface for programs written in Rust.
+- [ ] **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
+- [ ] **Network:** a driver for virtual machines, TCP/IP, then downloads.
+- [ ] **Packages:** install, update and remove programs, like `pacman`.
+- [ ] **Tasks on all processor cores.**
+- [ ] **Real PCs:** USB, partitions, HD Audio, and an installer.
+- [ ] **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
+- [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
+- [ ] **Rattle:** convert the code base to Rattle, the verified Rust dialect, once it can build for bare metal (today it targets x86-64 Linux only).
