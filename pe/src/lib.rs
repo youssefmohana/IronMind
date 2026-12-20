@@ -20,6 +20,7 @@ const MACHINE_X64: u16 = 0x8664;
 const PE32_PLUS: u16 = 0x20B;
 const CONSOLE: u16 = 3;
 const GUI: u16 = 2;
+const EFI_APPLICATION: u16 = 10;
 const EXECUTABLE: u16 = 0x2;
 const DLL: u16 = 0x2000;
 const IMPORTS: usize = 1;
@@ -40,6 +41,8 @@ pub struct Image {
     pub entry: usize,
     /// The address the program was built for.
     pub base: u64,
+    /// Built for IronMind with `rt`, rather than for Windows.
+    pub native: bool,
     headers: usize,
     sections: Vec<Section>,
     /// (place, size) of the tables Windows reads.
@@ -89,11 +92,14 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
     if u16_at(file, opt).ok_or_else(bad)? != PE32_PLUS || optional_size < 112 {
         return Err("only 64-bit programs run on IronMind".into());
     }
-    match u16_at(file, opt + 68).ok_or_else(bad)? {
-        CONSOLE => {}
+    let native = match u16_at(file, opt + 68).ok_or_else(bad)? {
+        CONSOLE => false,
+        // What Rust's `x86_64-unknown-uefi` target builds: an IronMind program,
+        // which calls the kernel directly, see the `rt` crate.
+        EFI_APPLICATION => true,
         GUI => return Err("this program opens windows; only console programs run on IronMind yet".into()),
         _ => return Err("this is not a console program".into()),
-    }
+    };
     let entry = u32_at(file, opt + 16).ok_or_else(bad)? as usize;
     let base = u64_at(file, opt + 24).ok_or_else(bad)?;
     let size = u32_at(file, opt + 56).ok_or_else(bad)? as usize;
@@ -134,7 +140,7 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         }
         sections.push(Section { at, file_at, file_size });
     }
-    Ok(Image { size, entry, base, headers, sections, directories })
+    Ok(Image { size, entry, base, native, headers, sections, directories })
 }
 
 impl Image {
@@ -386,6 +392,16 @@ mod tests {
         dll[0x44 + 19] |= 0x20; // the DLL flag, 0x2000
         assert!(parse(&dll).err().unwrap().contains("library"));
         assert_eq!(parse(b"#!/bin/sh\n").err().unwrap(), "not a Windows program");
+    }
+
+    #[test]
+    fn rust_programs_for_ironmind_are_native() {
+        assert!(!parse(&hello(MESSAGE)).unwrap().native);
+        let mut file = hello(MESSAGE);
+        file[0x58 + 68] = EFI_APPLICATION as u8;
+        assert!(parse(&file).unwrap().native);
+        let built = include_bytes!("../apps/hello-rust.exe");
+        assert!(parse(built).unwrap().native);
     }
 
     #[test]

@@ -396,6 +396,7 @@ def windows(ok, disk):
     host(disk, "put", os.path.join(HERE, "pe", "apps", "hello.exe"), "/apps/hello.exe")
     host(disk, "put", os.path.join(folder, "peek.exe"), "/apps/peek.exe")
     host(disk, "put", os.path.join(folder, "halt.exe"), "/apps/halt.exe")
+    host(disk, "put", os.path.join(HERE, "pe", "apps", "hello-rust.exe"), "/apps/hello-rust.exe")
     m = Machine(disk)
     try:
         m.expect("ironmind> ", 180)
@@ -413,6 +414,13 @@ def windows(ok, disk):
         m.send("mem")
         m.expect(r"AI job pool +0 MB used")
         ok("programs that touch the kernel are stopped, and the system goes on")
+        m.send("app hello-rust.exe")
+        m.expect(rf"\[app {n + 4}\] Hello from a Rust program on IronMind!")
+        m.expect(rf"\[app {n + 4}\] saved and read back \d+ bytes")
+        m.expect(rf"\[job {n + 4}\] done hello-rust.exe exited with 0")
+        m.send("cat /rust-hello.txt")
+        m.expect("written by a program in user mode")
+        ok("a Rust program prints, keeps time and saves a file through system calls")
     finally:
         m.stop()
 

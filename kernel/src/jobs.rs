@@ -3,7 +3,6 @@
 use crate::cpu::{self, Global};
 use crate::{apps, chat, log, sched, sched::Text, storage};
 use ai::nn::{test_circle, train_circle, Mlp, Progress, CIRCLE_SAMPLES};
-use alloc::vec::Vec;
 use ui::{Score, Scores, Training, GRID, SAMPLES};
 
 const _: () = assert!(CIRCLE_SAMPLES == SAMPLES);
@@ -50,12 +49,11 @@ pub fn run(id: u32, kind: Kind) -> Text {
         Kind::Train => train(id),
         Kind::Infer => infer(id),
         Kind::Bench(n) => bench(id, n),
-        Kind::Hog => hog(id),
+        // In user mode: a program can only harm itself.
+        Kind::Hog => crate::windows::run(id, "hog", crate::windows::HOG),
         Kind::Chat => chat::run(id),
         Kind::App => apps::run(id),
-        Kind::Spin => loop {
-            core::hint::spin_loop();
-        },
+        Kind::Spin => crate::windows::run(id, "spin", crate::windows::SPIN),
     }
 }
 
@@ -147,15 +145,4 @@ fn bench(id: u32, n: usize) -> Text {
     });
     let f = scores[0].milli;
     Text::new(format_args!("{} tests, see the log; {n}x{n} f32 matrix product: {}.{:02} GFLOPS", scores.len(), f / 1000, f % 1000 / 10))
-}
-
-/// Allocates until its budget runs out, to show that the limit holds.
-fn hog(id: u32) -> Text {
-    let mut blocks: Vec<Vec<u8>> = Vec::new();
-    loop {
-        blocks.push(alloc::vec![1u8; 1 << 20]);
-        if blocks.len() % 8 == 0 {
-            log!("[job {id}] holding {} MB", blocks.len());
-        }
-    }
 }

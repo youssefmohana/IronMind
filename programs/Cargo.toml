@@ -1,0 +1,26 @@
+[package]
+name = "programs"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+
+[dependencies]
+rt = { path = "../rt" }
+
+[[bin]]
+name = "hello"
+path = "src/hello.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "hog"
+path = "src/hog.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "spin"
+path = "src/spin.rs"
+test = false
+bench = false
