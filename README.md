@@ -17,9 +17,9 @@
 <img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
 <img src="https://img.shields.io/badge/boots-UEFI%20x86--64-3FE0F0?style=flat-square" alt="Boots on UEFI x86-64">
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
-<img src="https://img.shields.io/badge/tests-boots%20%2B%2026%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 26 system checks">
+<img src="https://img.shields.io/badge/tests-boots%20%2B%2031%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 31 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
-<img src="https://img.shields.io/badge/roadmap-2%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 2 of 12 steps done">
+<img src="https://img.shields.io/badge/roadmap-3%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 3 of 12 steps done">
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
@@ -81,7 +81,9 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 - Memory-safe Rust from the boot code to the apps
 - Users, salted and stretched passwords, file rights checked on every operation
 - A file system that survives power cuts and detects damaged files with CRC-32
-- WebAssembly apps in a sandbox; Windows programs in user mode on their own pages
+- WebAssembly apps in a sandbox; Windows programs in user mode on their own pages, with thread-local storage, heap, virtual memory and files
+- Programs in Rust with IronMind system calls (the `rt` crate), in user mode
+- Network on virtual machines: TCP/IP, DHCP, DNS, and downloads with `get http://...`
 
 </td></tr>
 <tr><td>
@@ -149,11 +151,13 @@ One core runs every task; the others are helpers that join in on matrix math and
 
 Nothing is sized for one machine: IronMind reads the firmware's memory map at boot and sizes everything from it. Measured in QEMU:
 
-| PC memory | Kernel heap | Each shell | AI job pool | Largest single job |
-|---|---|---|---|---|
-| 1 GB | 47 MB | 48 MB | 817 MB | 791 MB |
-| 2 GB | 47 MB | 62 MB | 1813 MB | 1786 MB |
-| 4 GB | 78 MB | 126 MB | 3705 MB, across several blocks | 1627 MB |
+| PC memory | Kernel heap | Each shell | AI job pool | Largest single job | Jobs at once |
+|---|---|---|---|---|---|
+| 1 GB | 47 MB | 48 MB | 817 MB | 791 MB | 25 |
+| 2 GB | 47 MB | 62 MB | 1813 MB | 1786 MB | 56 |
+| 4 GB | 78 MB | 126 MB | 3705 MB, across several blocks | 1627 MB | 56 |
+
+Jobs that may run at once grow with the pool too: one per 32 MB, from 8 to 56. The task, job and program tables are sized from that number at boot.
 
 The kernel heap includes the desktop's screen buffers, about 15 MB at QEMU's screen size. The `mem` command shows these numbers on any PC.
 
@@ -362,12 +366,12 @@ Earlier rounds, all still in place:
 
 ## Limits
 
-- No network or USB. Sound only on AC97 cards, which virtual machines have and current PCs do not.
+- Network only through the virtio card that virtual machines have, and only `http://` (no HTTPS yet). No USB. Sound only on AC97 cards, which virtual machines have and current PCs do not.
 - One NVMe disk, used whole, without partitions. Windows and Linux cannot read it directly; use `disk.sh`.
 - No GPU yet; see [the plan](#gpus-the-plan).
 - All tasks share one processor core. Only matrix math uses the others.
-- Windows programs: console programs that use `GetStdHandle`, `WriteFile` and `ExitProcess` only. Word, PowerPoint and other programs with windows need a real Windows in a virtual machine, which IronMind cannot host yet.
-- Built-in jobs share the kernel's address space. Budgets limit what they allocate, but a faulty built-in job could still write over kernel memory. Windows programs are walled off; built-in jobs are not yet.
+- Windows programs: console programs, with 46 kernel32 functions (output, files, heap, virtual memory, thread-local storage, time). Tested with a Windows program built by Rust's linker; programs built with MSVC and MinGW import more, mostly from their C runtimes. Word, PowerPoint and other programs with windows need a real Windows in a virtual machine, which IronMind cannot host yet.
+- `hog` and `spin` run in user mode; `train`, `infer`, `bench` and `chat` still share the kernel's address space. Budgets limit what they allocate, but a faulty one could still write over kernel memory.
 - Chat models: Qwen2 and Qwen2.5 only, one at a time, up to 2048 tokens per conversation. They need a processor with AVX2 to be fast.
 - The shell has no background jobs (`&`), no `case` and no `awk`. `cp` handles files up to 32 MB.
 - Rights are owner and everyone else; there are no groups yet, and the desktop has no sign-in screen.
@@ -381,9 +385,9 @@ Each step needs the one before:
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
 - [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
 - [ ] **Faster than Linux on one chat:** loading ties at 0.5 s, and answers run at 29.2 tokens/s against Linux's 30.2. Goal: clearly ahead on both, in repeated runs.
-- [ ] **Programs:** built-in jobs in user mode too, and a system call interface for programs written in Rust.
-- [ ] **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
-- [ ] **Network:** a driver for virtual machines, TCP/IP, then downloads.
+- [ ] **Programs:** done: system calls for programs written in Rust (the `rt` crate), and `hog` and `spin` in user mode. Left: `train`, `infer`, `bench` and `chat` in user mode.
+- [ ] **More Windows:** done: thread-local storage (TLS directory, callbacks, `TlsAlloc`), heap, virtual memory and file functions. Left: the C runtime functions that programs built with MSVC and MinGW import.
+- [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
 - [ ] **Packages:** install, update and remove programs, like `pacman`.
 - [ ] **Tasks on all processor cores.**
 - [ ] **Real PCs:** USB, partitions, HD Audio, and an installer.
