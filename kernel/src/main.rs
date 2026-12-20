@@ -22,7 +22,9 @@ mod shell;
 mod smp;
 mod sound;
 mod storage;
+mod user;
 mod users;
+mod windows;
 
 use console::{Framebuffer, CONSOLE};
 use uefi::boot;
@@ -47,6 +49,7 @@ fn main() -> Status {
     interrupts::init();
     input::init();
     let helpers = smp::start(low_page);
+    user::init();
     sched::init(screen.map(|_| desktop::task as extern "C" fn() -> !));
     sched::start_sessions(session::task);
     session::set_boot_clock(desktop::read_clock());

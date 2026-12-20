@@ -349,6 +349,40 @@ def apps(ok, disk):
         m.stop()
 
 
+def windows(ok, disk):
+    """Windows console programs run in user mode and cannot reach the kernel."""
+    hello = open(os.path.join(HERE, "pe", "apps", "hello.exe"), "rb").read()
+    folder = tempfile.mkdtemp()
+    # The same program with its first instructions replaced: one reads kernel
+    # memory (mov rax, [0x100000]), one tries to stop the processor (cli; hlt).
+    for name, code in [("peek.exe", b"\x48\xA1" + pack("<Q", 0x100000)), ("halt.exe", b"\xFA\xF4")]:
+        bad = bytearray(hello)
+        bad[0x200:0x200 + len(code)] = code
+        open(os.path.join(folder, name), "wb").write(bad)
+    host(disk, "put", os.path.join(HERE, "pe", "apps", "hello.exe"), "/apps/hello.exe")
+    host(disk, "put", os.path.join(folder, "peek.exe"), "/apps/peek.exe")
+    host(disk, "put", os.path.join(folder, "halt.exe"), "/apps/halt.exe")
+    m = Machine(disk)
+    try:
+        m.expect("ironmind> ", 180)
+        m.send("app hello.exe")
+        n = int(m.expect(r"job (\d+) runs hello.exe")[1])
+        m.expect(rf"\[app {n}\] Hello from a Windows program on IronMind!")
+        m.expect(rf"\[job {n}\] done hello.exe exited with 0")
+        ok("a Windows program prints and exits")
+        m.send("app peek.exe")
+        m.expect(rf"\[job {n + 1}\] failed page fault")
+        m.send("app halt.exe")
+        m.expect(rf"\[job {n + 2}\] failed protection fault")
+        m.send("app hello.exe")
+        m.expect(rf"\[job {n + 3}\] done hello.exe exited with 0")
+        m.send("mem")
+        m.expect(r"AI job pool +0 MB used")
+        ok("programs that touch the kernel are stopped, and the system goes on")
+    finally:
+        m.stop()
+
+
 def arabic(ok, disk):
     """An Arabic name typed on the Arabic keyboard in the desktop terminal."""
     m = Machine(disk)
@@ -599,6 +633,10 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)
             return apps(ok, os.path.join(folder, "disk.img"))
+    if "windows" in sys.argv:
+        with tempfile.TemporaryDirectory() as folder:
+            host(os.path.join(folder, "disk.img"), "create", 32)
+            return windows(ok, os.path.join(folder, "disk.img"))
     if "music" in sys.argv:
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)

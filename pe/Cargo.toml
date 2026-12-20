@@ -1,0 +1,7 @@
+[package]
+name = "pe"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+
+[dependencies]

@@ -125,7 +125,7 @@ fn run_command(line: &str, out: &mut String) -> Result<(), &'static str> {
                 }
             }
             if line.is_empty() {
-                return Err("usage: app <file.wasm | hello> [args] [--mem 16M]");
+                return Err("usage: app <file.wasm | file.exe | hello> [args] [--mem 16M]");
             }
             if mem < 4 << 20 {
                 return Err("an app needs at least 4M");

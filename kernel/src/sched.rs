@@ -141,6 +141,8 @@ struct Task {
     /// Tick at which a blocked task wakes by itself, or 0.
     wake_at: u64,
     fp: FpState,
+    /// For a program in user mode: the kernel stack its interrupts land on.
+    user_top: usize,
 }
 
 impl Task {
@@ -154,6 +156,7 @@ impl Task {
         kill: false,
         wake_at: 0,
         fp: FpState::new(),
+        user_top: 0,
     };
 
     /// Prepare the task so that switching to it calls `entry`.
@@ -181,6 +184,7 @@ impl Task {
         self.in_kernel = false;
         self.kill = false;
         self.wake_at = 0;
+        self.user_top = 0;
         self.state = TaskState::Ready;
     }
 }
@@ -447,6 +451,9 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             let to = &raw const s.tasks[next].fp;
             unsafe { cpu::switch_fp(from, to) };
             CURRENT.store(next, Ordering::Relaxed);
+            if s.tasks[next].user_top != 0 {
+                crate::user::set_kernel_stack(s.tasks[next].user_top);
+            }
             let arena = next >= FIRST_JOB && !s.tasks[next].in_kernel;
             memory::set_current(if arena { next - FIRST_JOB } else { memory::NO_ARENA });
         }
@@ -595,6 +602,16 @@ pub fn fail_current(reason: fmt::Arguments) {
     SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Failed, text));
 }
 
+/// Mark the running job as done with `result`. It must not run any further.
+pub fn end_current(result: Text) {
+    SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Done, result));
+}
+
+/// The running task is about to enter user mode; its interrupts land below `top`.
+pub fn set_user_stack(top: usize) {
+    SCHED.with(|s| s.tasks[CURRENT.load(Ordering::Relaxed)].user_top = top);
+}
+
 /// Job table, oldest first.
 pub fn jobs() -> Vec<Job> {
     let mut list: Vec<Job> = Vec::with_capacity(HISTORY);
@@ -663,6 +680,7 @@ fn reap_one() -> bool {
     });
     let Some((slot, stack, job)) = dead else { return false };
     smp::abandon(slot);
+    crate::windows::release(slot);
     memory::close_arena(slot - FIRST_JOB);
     unsafe { dealloc(stack, STACK_LAYOUT) };
     SCHED.with(|s| s.tasks[slot].state = TaskState::Free);

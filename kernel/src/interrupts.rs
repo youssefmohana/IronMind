@@ -1,7 +1,7 @@
 //! Interrupt table and timer.
 
 use crate::cpu::{self, inb, outb, rdmsr, wrmsr, Global};
-use crate::{desktop, input, sched};
+use crate::{desktop, input, sched, user};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -9,7 +9,7 @@ pub const TICKS_PER_SECOND: u32 = 100;
 const TIMER: u64 = 32;
 const YIELD: u64 = 33;
 const SPURIOUS: u64 = 34;
-const UNEXPECTED: usize = 35;
+const UNEXPECTED: usize = 37;
 
 /// Registers saved on a task's stack when it is interrupted.
 #[repr(C)]
@@ -42,7 +42,7 @@ interrupt_stubs:
     push \n
     jmp interrupt_common
 .endm
-.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35
+.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37
     STUB \n
 .endr
 
@@ -104,6 +104,7 @@ extern "win64" fn interrupt(frame: &mut Frame) -> usize {
         }
         YIELD => sched::switch(frame, false),
         SPURIOUS => frame as *mut Frame as usize,
+        user::GATE if frame.cs & 3 == 3 => crate::windows::call(frame),
         v if v < 32 => exception(frame),
         _ => {
             apic_write(0xB0, 0);
@@ -122,7 +123,7 @@ fn exception(frame: &mut Frame) -> usize {
         _ => "CPU exception",
     };
     // A fault while interrupts were off happened inside the kernel itself.
-    if frame.rflags & 0x200 != 0 && sched::job_at_fault() {
+    if frame.cs & 3 == 3 || frame.rflags & 0x200 != 0 && sched::job_at_fault() {
         sched::fail_current(format_args!("{name} at {:#x}", frame.rip));
         return sched::switch(frame, false);
     }
@@ -160,8 +161,9 @@ pub fn init() {
     IDT.with(|idt| {
         for (v, entry) in idt.iter_mut().enumerate() {
             let at = interrupt_stubs as *const () as u64 + 16 * v.min(UNEXPECTED) as u64;
-            // Present 64-bit interrupt gate.
-            entry[0] = at & 0xFFFF | cs << 16 | 0x8E << 40 | (at >> 16 & 0xFFFF) << 48;
+            // Present 64-bit interrupt gate; programs in ring 3 may call only the kernel's.
+            let kind: u64 = if v as u64 == user::GATE { 0xEE } else { 0x8E };
+            entry[0] = at & 0xFFFF | cs << 16 | kind << 40 | (at >> 16 & 0xFFFF) << 48;
             entry[1] = at >> 32;
         }
         IDT_AT.store(idt.as_ptr() as usize, Ordering::Relaxed);

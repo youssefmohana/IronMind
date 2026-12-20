@@ -99,6 +99,9 @@ pub fn run(id: u32) -> Text {
             Err(e) => return Text::new(format_args!("{path}: {e}")),
         }
     };
+    if bytes.starts_with(b"MZ") {
+        return crate::windows::run(id, name, &bytes);
+    }
     // Leave room for the interpreter's own tables next to the app's memory.
     let memory = budget.saturating_sub(bytes.len() * 4 + (2 << 20));
     let host = Output { id, line: Vec::new(), seed: cpu::tsc() | 1 };

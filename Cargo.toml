@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["ai", "bench", "wasm", "fs", "llm", "sh", "ui", "kernel"]
-default-members = ["ai", "bench", "wasm", "fs", "llm", "sh", "ui"]
+members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui", "kernel"]
+default-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui"]
 exclude = ["aid"]
 
 [profile.dev]
