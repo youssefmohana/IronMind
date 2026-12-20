@@ -208,6 +208,14 @@ pub fn close_arena(i: usize) {
     }
 }
 
+/// Bytes still free in the running job's arena, 0 for kernel tasks.
+pub fn current_free() -> usize {
+    match CURRENT.load(Ordering::Relaxed) {
+        NO_ARENA => 0,
+        i => ARENAS.with(|a| a[i].heap.free()),
+    }
+}
+
 pub fn arena_peak(i: usize) -> usize {
     ARENAS.with(|a| a[i].peak)
 }

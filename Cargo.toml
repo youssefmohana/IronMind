@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui", "kernel"]
+members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui", "kernel", "rt", "programs"]
 default-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui"]
 exclude = ["aid"]
 
