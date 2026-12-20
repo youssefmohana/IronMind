@@ -17,7 +17,6 @@ use core::fmt::{self, Write};
 use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 
-pub const MAX_JOBS: usize = 8;
 pub const SHELL: usize = 0;
 const SUPERVISOR: usize = 1;
 const IDLE: usize = 2;
@@ -25,9 +24,18 @@ pub const DESKTOP: usize = 3;
 const FIRST_JOB: usize = 4;
 /// Shell sessions, see `session`.
 pub const SESSIONS: usize = 2;
-const FIRST_SESSION: usize = FIRST_JOB + MAX_JOBS;
-const SLOTS: usize = FIRST_SESSION + SESSIONS;
-const HISTORY: usize = 64;
+/// Jobs that may run at once grow with the PC's memory, see `memory::max_jobs`;
+/// the sessions' tasks come after them, and the job list keeps 8 per job.
+const _: () = assert!(FIRST_JOB + memory::MOST_JOBS + SESSIONS <= 64);
+fn first_session() -> usize {
+    FIRST_JOB + memory::max_jobs()
+}
+fn slots() -> usize {
+    first_session() + SESSIONS
+}
+fn history() -> usize {
+    8 * memory::max_jobs()
+}
 const STACK: usize = 128 << 10;
 /// The shell nests deeply.
 const SESSION_STACK: usize = 1 << 20;
@@ -190,15 +198,15 @@ impl Task {
 }
 
 struct Sched {
-    tasks: [Task; SLOTS],
-    jobs: [Job; HISTORY],
+    tasks: Vec<Task>,
+    jobs: Vec<Job>,
     next_id: u32,
     last_job: usize,
 }
 
 static SCHED: Global<Sched> = Global::new(Sched {
-    tasks: [Task::FREE; SLOTS],
-    jobs: [Job::EMPTY; HISTORY],
+    tasks: Vec::new(),
+    jobs: Vec::new(),
     next_id: 1,
     last_job: FIRST_JOB,
 });
@@ -240,7 +248,14 @@ pub fn idle_ticks() -> u64 {
 pub fn init(desktop: Option<extern "C" fn() -> !>) {
     let (a, b, c) = (new_stack(), new_stack(), new_stack());
     assert!(!a.is_null() && !b.is_null() && !c.is_null());
+    // Built outside the lock, on the kernel heap: no job runs yet.
+    let tasks: Vec<Task> = (0..slots()).map(|_| Task::FREE).collect();
+    let jobs = alloc::vec![Job::EMPTY; history()];
+    crate::windows::init(slots());
+    crate::apps::init(memory::max_jobs());
     SCHED.with(|s| {
+        s.tasks = tasks;
+        s.jobs = jobs;
         s.tasks[SHELL].state = TaskState::Ready;
         s.tasks[SUPERVISOR].prepare(a, STACK, supervisor);
         s.tasks[IDLE].prepare(b, STACK, idle);
@@ -253,7 +268,7 @@ pub fn init(desktop: Option<extern "C" fn() -> !>) {
 /// Start the shell sessions. Each has its own memory, see `memory::session_size`.
 pub fn start_sessions(entry: extern "C" fn() -> !) {
     SESSION_ENTRY.store(entry as usize, Ordering::Relaxed);
-    for slot in FIRST_SESSION..SLOTS {
+    for slot in first_session()..slots() {
         let stack = unsafe { alloc(SESSION_LAYOUT) };
         assert!(!stack.is_null(), "no memory for the shell");
         SCHED.with(|s| s.tasks[slot].prepare(stack, SESSION_STACK, entry));
@@ -262,7 +277,7 @@ pub fn start_sessions(entry: extern "C" fn() -> !) {
 
 /// The session that is running, if one is.
 pub fn current_session() -> Option<usize> {
-    CURRENT.load(Ordering::Relaxed).checked_sub(FIRST_SESSION).filter(|&n| n < SESSIONS)
+    CURRENT.load(Ordering::Relaxed).checked_sub(first_session()).filter(|&n| n < SESSIONS)
 }
 
 /// The user of each shell session. Root at first, see `users`.
@@ -282,15 +297,15 @@ pub fn current_user() -> u16 {
     let current = CURRENT.load(Ordering::Relaxed);
     match current {
         DESKTOP => session_user(crate::session::WINDOW),
-        t if (FIRST_SESSION..SLOTS).contains(&t) => session_user(t - FIRST_SESSION),
-        t if (FIRST_JOB..FIRST_SESSION).contains(&t) => SCHED.with(|s| s.jobs[s.tasks[t].job].user),
+        t if (first_session()..slots()).contains(&t) => session_user(t - first_session()),
+        t if (FIRST_JOB..first_session()).contains(&t) => SCHED.with(|s| s.jobs[s.tasks[t].job].user),
         _ => 0,
     }
 }
 
 /// The task of a session.
 pub fn session_task(n: usize) -> usize {
-    FIRST_SESSION + n
+    first_session() + n
 }
 
 /// Why a session crashed and was started again. Asked once.
@@ -301,7 +316,7 @@ pub fn session_crash(n: usize) -> Option<Text> {
 /// Let a session run at once, and for a whole slice, because a person waits for it.
 pub fn wake_session(n: usize) {
     SCHED.with(|s| {
-        let slot = FIRST_SESSION + n;
+        let slot = first_session() + n;
         if s.tasks[slot].state == TaskState::Blocked {
             s.tasks[slot].state = TaskState::Ready;
         }
@@ -363,7 +378,7 @@ pub fn kernel_call<R>(f: impl FnOnce() -> R) -> R {
 /// `Global`. Jobs may only take it inside a kernel call.
 pub struct Mutex<T> {
     /// (locked, bit mask of waiting tasks)
-    state: Global<(bool, u32)>,
+    state: Global<(bool, u64)>,
     value: UnsafeCell<T>,
 }
 unsafe impl<T: Send> Sync for Mutex<T> {}
@@ -378,7 +393,7 @@ impl<T> Mutex<T> {
         loop {
             let taken = self.state.with(|(locked, waiting)| {
                 if *locked {
-                    *waiting |= 1 << current;
+                    *waiting |= 1u64 << current;
                     // Sleep before anyone can unlock, so that no wake-up is missed.
                     SCHED.with(|s| s.tasks[current].state = TaskState::Blocked);
                     return false;
@@ -393,7 +408,7 @@ impl<T> Mutex<T> {
         }
         let r = f(unsafe { &mut *self.value.get() });
         let waiting = self.state.with(|s| core::mem::replace(s, (false, 0)).1);
-        for task in (0..SLOTS).filter(|t| waiting >> t & 1 == 1) {
+        for task in (0..slots()).filter(|t| waiting >> t & 1 == 1) {
             wake(task);
         }
         r
@@ -432,14 +447,14 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
     SCHED.with(|s| {
         s.tasks[current].rsp = frame as *mut Frame as usize;
         if tick && current >= FIRST_JOB {
-            if current < FIRST_SESSION {
+            if current < first_session() {
                 s.jobs[s.tasks[current].job].cpu_ticks += 1;
             }
             s.tasks[current].quantum = s.tasks[current].quantum.saturating_sub(1);
         }
         let next = s.pick();
         if next >= FIRST_JOB && s.tasks[next].quantum == 0 {
-            s.tasks[next].quantum = if next >= FIRST_SESSION {
+            s.tasks[next].quantum = if next >= first_session() {
                 Priority::Normal.quantum()
             } else {
                 s.jobs[s.tasks[next].job].priority.quantum()
@@ -474,7 +489,7 @@ impl Sched {
         if self.tasks[last].state == TaskState::Ready && self.tasks[last].quantum > 0 {
             return last;
         }
-        let turns = SLOTS - FIRST_JOB;
+        let turns = slots() - FIRST_JOB;
         (1..=turns)
             .map(|i| FIRST_JOB + (last - FIRST_JOB + i) % turns)
             .find(|&t| self.tasks[t].state == TaskState::Ready)
@@ -485,8 +500,8 @@ impl Sched {
     /// task never runs again, so waking the supervisor after this, from the task
     /// itself, is lost if a timer tick comes in between.
     fn finish(&mut self, slot: usize, state: JobState, result: Text) {
-        if slot >= FIRST_SESSION {
-            CRASHES.with(|c| c[slot - FIRST_SESSION] = Some(result));
+        if slot >= first_session() {
+            CRASHES.with(|c| c[slot - first_session()] = Some(result));
         } else {
             let job = &mut self.jobs[self.tasks[slot].job];
             job.state = state;
@@ -501,11 +516,11 @@ impl Sched {
 
     fn running_slot(&self, job: usize) -> Option<usize> {
         let alive = |t: &Task| matches!(t.state, TaskState::Ready | TaskState::Blocked);
-        (FIRST_JOB..FIRST_SESSION).find(|&t| alive(&self.tasks[t]) && self.tasks[t].job == job)
+        (FIRST_JOB..first_session()).find(|&t| alive(&self.tasks[t]) && self.tasks[t].job == job)
     }
 
     fn free_slot(&self) -> Option<usize> {
-        (FIRST_JOB..FIRST_SESSION).find(|&t| self.tasks[t].state == TaskState::Free)
+        (FIRST_JOB..first_session()).find(|&t| self.tasks[t].state == TaskState::Free)
     }
 }
 
@@ -614,7 +629,7 @@ pub fn set_user_stack(top: usize) {
 
 /// Job table, oldest first.
 pub fn jobs() -> Vec<Job> {
-    let mut list: Vec<Job> = Vec::with_capacity(HISTORY);
+    let mut list: Vec<Job> = Vec::with_capacity(history());
     SCHED.with(|s| {
         for (i, j) in s.jobs.iter().enumerate().filter(|(_, j)| j.state != JobState::Empty) {
             let mut j = *j;
@@ -659,11 +674,11 @@ extern "C" fn supervisor() -> ! {
 /// Start a crashed session again, with empty memory.
 fn restart_sessions() {
     let entry: extern "C" fn() -> ! = unsafe { core::mem::transmute(SESSION_ENTRY.load(Ordering::Relaxed)) };
-    for slot in FIRST_SESSION..SLOTS {
+    for slot in first_session()..slots() {
         let stack = SCHED.with(|s| (s.tasks[slot].state == TaskState::Dead).then_some(s.tasks[slot].stack));
         if let Some(stack) = stack {
             memory::reset_arena(slot - FIRST_JOB);
-            let reason = CRASHES.with(|c| c[slot - FIRST_SESSION]).unwrap_or(Text::EMPTY);
+            let reason = CRASHES.with(|c| c[slot - first_session()]).unwrap_or(Text::EMPTY);
             log!("[shell] restarted after: {}", reason.as_str());
             SCHED.with(|s| s.tasks[slot].prepare(stack, SESSION_STACK, entry));
         }
@@ -673,7 +688,7 @@ fn restart_sessions() {
 /// Release the memory of one finished job.
 fn reap_one() -> bool {
     let dead = SCHED.with(|s| {
-        let t = (FIRST_JOB..FIRST_SESSION).find(|&t| s.tasks[t].state == TaskState::Dead)?;
+        let t = (FIRST_JOB..first_session()).find(|&t| s.tasks[t].state == TaskState::Dead)?;
         let index = s.tasks[t].job;
         s.jobs[index].peak = memory::arena_peak(t - FIRST_JOB);
         Some((t, s.tasks[t].stack, s.jobs[index]))
@@ -689,7 +704,7 @@ fn reap_one() -> bool {
 }
 
 fn start_jobs() {
-    let mut waiting: Vec<Waiting> = Vec::with_capacity(HISTORY);
+    let mut waiting: Vec<Waiting> = Vec::with_capacity(history());
     let slots = SCHED.with(|s| {
         for j in s.jobs.iter().filter(|j| j.state == JobState::Queued) {
             waiting.push(Waiting { id: j.id, priority: j.priority, mem: j.mem });
