@@ -25,6 +25,7 @@ mod sound;
 mod storage;
 mod user;
 mod users;
+mod win32;
 mod windows;
 
 use console::{Framebuffer, CONSOLE};

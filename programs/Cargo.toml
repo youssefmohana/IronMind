@@ -24,3 +24,9 @@ name = "spin"
 path = "src/spin.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "winapi"
+path = "src/winapi.rs"
+test = false
+bench = false

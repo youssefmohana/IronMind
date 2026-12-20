@@ -8,6 +8,8 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod heap;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -120,11 +122,6 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         }
         *d = (at, len);
     }
-    if directories[THREAD_LOCALS].1 > 0 {
-        // shortcut: thread-local storage and its callbacks are not set up; add them
-        // when programs built with a full C or Rust runtime should run.
-        return Err("the program uses thread-local storage, which IronMind does not support yet".into());
-    }
     let table = opt + optional_size;
     let mut sections = Vec::with_capacity(count.min(96));
     for i in 0..count {
@@ -143,7 +140,57 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
     Ok(Image { size, entry, base, native, headers, sections, directories })
 }
 
+/// The program's thread-local storage, from its TLS directory, once laid out.
+pub struct Tls {
+    /// Where the starting values are, from the start of the image, and how many.
+    pub template: usize,
+    pub len: usize,
+    /// Zeros after them.
+    pub zeros: usize,
+    /// Where the program reads its TLS index, from the start of the image.
+    pub index: usize,
+    /// Functions to call before the entry point, as addresses.
+    pub callbacks: Vec<u64>,
+}
+
+/// TLS callbacks run at most this many.
+pub const MAX_CALLBACKS: usize = 8;
+
 impl Image {
+    /// Read the TLS directory of a program laid out at `start` in `mem`, if it has one.
+    pub fn tls(&self, mem: &[u8], start: u64) -> Result<Option<Tls>, String> {
+        let (at, len) = self.directories[THREAD_LOCALS];
+        if len < 40 {
+            return Ok(None);
+        }
+        let offset = |va: u64| -> Result<usize, String> {
+            let off = va.checked_sub(start).ok_or(DAMAGED)? as usize;
+            if off > mem.len() { Err(DAMAGED.into()) } else { Ok(off) }
+        };
+        let field = |k| u64_at(mem, at + k).ok_or(DAMAGED);
+        let (first, last, index, callbacks) = (offset(field(0)?)?, offset(field(8)?)?, offset(field(16)?)?, field(24)?);
+        let zeros = u32_at(mem, at + 32).ok_or(DAMAGED)? as usize;
+        if last < first || index + 4 > mem.len() || zeros > MAX_IMAGE {
+            return Err(DAMAGED.into());
+        }
+        let mut list = Vec::new();
+        if callbacks != 0 {
+            let mut at = offset(callbacks)?;
+            loop {
+                let f = u64_at(mem, at).ok_or(DAMAGED)?;
+                if f == 0 {
+                    break;
+                }
+                if list.len() == MAX_CALLBACKS || offset(f)? >= self.size {
+                    return Err("the program has too many or damaged TLS callbacks".into());
+                }
+                list.push(f);
+                at += 8;
+            }
+        }
+        Ok(Some(Tls { template: first, len: last - first, zeros, index, callbacks: list }))
+    }
+
     /// Lay the program out in `mem`, which must be `size` bytes or more, and
     /// point its imports at what `resolve(library, function)` gives, with the
     /// library in lower case. Returns where its code starts.
@@ -392,6 +439,25 @@ mod tests {
         dll[0x44 + 19] |= 0x20; // the DLL flag, 0x2000
         assert!(parse(&dll).err().unwrap().contains("library"));
         assert_eq!(parse(b"#!/bin/sh\n").err().unwrap(), "not a Windows program");
+    }
+
+    #[test]
+    fn tls_directory_is_read_after_layout() {
+        let start = 0x40_0000u64;
+        let mut img = Image { size: 0x3000, entry: 0, base: start, native: false, headers: 0x400, sections: Vec::new(), directories: [(0, 0); 16] };
+        let mut mem = vec![0u8; 0x3000];
+        img.directories[THREAD_LOCALS] = (0x2000, 40);
+        for (k, v) in [(0, start + 0x1000), (8, start + 0x1010), (16, start + 0x1100), (24, start + 0x1200)] {
+            mem[0x2000 + k..0x2008 + k].copy_from_slice(&v.to_le_bytes());
+        }
+        mem[0x2020..0x2024].copy_from_slice(&64u32.to_le_bytes());
+        mem[0x1200..0x1208].copy_from_slice(&(start + 0x1500).to_le_bytes());
+        let t = img.tls(&mem, start).unwrap().unwrap();
+        assert_eq!((t.template, t.len, t.zeros, t.index, t.callbacks), (0x1000, 0x10, 64, 0x1100, vec![start + 0x1500]));
+        mem[0x2008..0x2010].copy_from_slice(&(start + 0x0F00).to_le_bytes()); // ends before it starts
+        assert!(img.tls(&mem, start).is_err());
+        img.directories[THREAD_LOCALS] = (0, 0);
+        assert!(img.tls(&mem, start).unwrap().is_none());
     }
 
     #[test]

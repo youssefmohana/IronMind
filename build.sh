@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/rustos-target}"
-# Programs first: the kernel carries hog and spin, and the tests use hello-rust.
+# Programs first: the kernel carries hog and spin, and the tests use hello-rust and winapi.
 cargo build -p programs --target x86_64-unknown-uefi --release
-for p in hello hog spin; do
+for p in hello hog spin winapi; do
   name=$p; [ $p = hello ] && name=hello-rust
   cp "$CARGO_TARGET_DIR/x86_64-unknown-uefi/release/$p.efi" "pe/apps/$name.exe"
 done
