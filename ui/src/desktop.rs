@@ -4,11 +4,11 @@
 use crate::calculator::Calculator;
 use crate::canvas::{icon, Canvas, Color, Font, Rect, DOCK_LOGO, LOGO, MID_LOGO};
 use crate::chat::ChatApp;
-use crate::clock::{date, Clock};
-use sh::time::{DAYS, MONTHS};
+use crate::clock::Clock;
 use crate::files::{Editor, Files};
 use crate::music::Music;
 use crate::terminal::Terminal;
+use crate::widgets::{self, Toasts};
 use crate::{apps, wallpaper, Chat, ChatState, Event, JobRow, Key, Scores, Stats, System, Training};
 use alloc::boxed::Box;
 use alloc::format;
@@ -40,7 +40,7 @@ pub mod theme {
 
 const TITLE: i32 = 34;
 /// The bar at the top of the screen.
-const TOP: i32 = 30;
+const TOP: i32 = 40;
 /// Room at the bottom for the dock.
 const DOCK: i32 = 84;
 const CPU_SAMPLES: usize = 60;
@@ -151,6 +151,8 @@ pub enum Action {
     /// Run a shell command.
     Run(&'static str),
     Kill(u32),
+    /// Close a notification card.
+    Dismiss(usize),
     // Files
     Row(usize),
     Up,
@@ -296,6 +298,8 @@ pub struct Desktop<S: System> {
     chat: ChatApp,
     conversation: Box<Chat>,
     cpu_name: String,
+    /// Cards for jobs that ended.
+    toasts: Toasts,
 }
 
 impl<S: System> Desktop<S> {
@@ -347,6 +351,7 @@ impl<S: System> Desktop<S> {
             chat: ChatApp::new(),
             conversation: Box::new(Chat::EMPTY),
             cpu_name,
+            toasts: Toasts::default(),
             sys,
         };
         // Ready for typing.
@@ -357,11 +362,13 @@ impl<S: System> Desktop<S> {
 
     /// Sample the system. Call a few times per second.
     pub fn refresh(&mut self) {
+        let stats = self.sys.stats();
         for m in self.sys.new_messages() {
             self.terminal.message(&m);
+            self.toasts.take(&m, stats.uptime_ms);
             self.dirty = true;
         }
-        let stats = self.sys.stats();
+        self.dirty |= self.toasts.expire(stats.uptime_ms);
         let ticks = stats.ticks.saturating_sub(self.measured.0);
         let idle = stats.idle_ticks.saturating_sub(self.measured.1);
         let mut cpu = core::mem::take(&mut self.snapshot.cpu);
@@ -718,6 +725,7 @@ impl<S: System> Desktop<S> {
             Action::Keyboard => self.arabic_keys = !self.arabic_keys,
             Action::Language => crate::arabic::set(!crate::arabic::on()),
             Action::Kill(id) => self.terminal.run(&format!("kill {id}"), &mut self.sys),
+            Action::Dismiss(i) => self.toasts.dismiss(i),
             _ => match app {
                 Some(App::Chat) => {
                     self.chat.click(action, &mut self.sys);
@@ -806,6 +814,11 @@ impl<S: System> Desktop<S> {
                 hud(ui, r, &self.snapshot, &self.cpu_name);
             }
         }
+        if let Some(r) = widgets::clock_area(ui.canvas.w, ui.canvas.h, TOP) {
+            if r.intersect(area).h > 0 {
+                widgets::draw_clock(ui, r, self.snapshot.stats.time);
+            }
+        }
 
         for win in self.windows.iter().filter(|w| w.shown == Shown::Open) {
             if let (Some(area), true) = (snap, front == Some(win.app)) {
@@ -842,9 +855,10 @@ impl<S: System> Desktop<S> {
             }
         }
         ui.app = None;
-        top_bar(ui, front, self.menu.is_some(), &self.snapshot, self.arabic_keys);
+        top_bar(ui, front, self.menu.is_some(), &self.snapshot, self.arabic_keys, &self.glass);
         let visible: Vec<App> = self.windows.iter().filter(|w| w.shown == Shown::Open).map(|w| w.app).collect();
         dock(ui, front, &self.opened, &visible, self.menu.is_some(), &self.glass);
+        widgets::draw_toasts(ui, &self.toasts, TOP, &self.glass);
         if let Some(chosen) = self.menu {
             launcher(ui, chosen, &self.query, &self.glass);
         }
@@ -877,6 +891,7 @@ fn launcher_columns(w: i32) -> i32 {
 fn live_areas(c: &Canvas) -> Vec<Rect> {
     let mut areas = vec![Rect::new(0, 0, c.w, TOP)];
     areas.extend(hud_area(c));
+    areas.extend(widgets::clock_area(c.w, c.h, TOP));
     areas
 }
 
@@ -1075,33 +1090,37 @@ fn window_frame(ui: &mut Ui, win: &Window, focused: bool, glass: &[Color]) -> Re
     Rect::new(r.x + 1, r.y + TITLE, r.w - 2, r.h - TITLE - 1)
 }
 
-/// The bar at the top: the launcher button and the app in front on the left, the
-/// date and time in the middle, and the load on the right.
-fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_keys: bool) {
+/// The bar at the top, floating over the wallpaper: the launcher button and the
+/// app in front on the left, the date and time in the middle, and the load on
+/// the right.
+fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_keys: bool, glass: &[Color]) {
     let w = ui.canvas.w;
-    let bar = Rect::new(0, 0, w, TOP);
-    ui.canvas.tint(bar, theme::BAR, 200);
-    ui.canvas.tint(Rect::new(0, TOP - 1, w, 1), theme::CYAN, 50);
-    ui.hit(bar, Action::Focus);
+    let bar = Rect::new(8, 5, w - 16, TOP - 10);
+    let y = bar.y;
+    ui.canvas.shadow(bar, 14, 90);
+    ui.canvas.glass(bar, 15, glass, theme::BAR, 150);
+    ui.canvas.outline(bar, 15, 0xFFFFFF, 30);
+    ui.canvas.tint(Rect::new(bar.x + 16, y, bar.w - 32, 1), 0xFFFFFF, 36);
+    ui.hit(Rect::new(0, 0, w, TOP), Action::Focus);
 
-    let start = Rect::new(4, 1, 100, TOP - 2);
+    let start = Rect::new(bar.x + 3, y + 1, 104, bar.h - 2);
     if menu || ui.hovers(Action::Menu) {
-        ui.canvas.round_tint(start, 7, 0xFFFFFF, 34);
+        ui.canvas.round_tint(start, 13, 0xFFFFFF, 34);
     }
-    ui.canvas.picture(start.x + 4, 1, LOGO, 256);
-    ui.canvas.text(start.x + 36, 7, "IronMind", theme::TEXT, Font::Bold);
+    ui.canvas.picture(start.x + 4, y + 1, LOGO, 256);
+    ui.canvas.text(start.x + 36, y + 7, "IronMind", theme::TEXT, Font::Bold);
     ui.hit(start, Action::Menu);
     let mut left = start.right() + 8;
     if let Some(app) = front {
-        ui.canvas.fill(Rect::new(left, 9, 1, 12), theme::LINE);
-        left = ui.canvas.text(left + 10, 7, app.title(), theme::DIM, Font::Regular);
+        ui.canvas.fill(Rect::new(left, y + 9, 1, 12), theme::LINE);
+        left = ui.canvas.text(left + 10, y + 7, app.title(), theme::DIM, Font::Regular);
     }
 
-    let mut right = w - 10;
+    let mut right = bar.right() - 6;
     // The keyboard: click, or Alt+Shift, to switch.
     let label = if arabic_keys { "\u{639}" } else { "EN" };
-    let pill = Rect::new(right - 34, 5, 34, 20);
-    ui.canvas.round_tint(pill, 6, if arabic_keys { theme::ACCENT } else { 0xFFFFFF }, if ui.hovers(Action::Keyboard) { 70 } else { 34 });
+    let pill = Rect::new(right - 34, y + 5, 34, 20);
+    ui.canvas.round_tint(pill, 10, if arabic_keys { theme::ACCENT } else { 0xFFFFFF }, if ui.hovers(Action::Keyboard) { 70 } else { 34 });
     ui.canvas.text_center(pill.x + pill.w / 2, pill.y + 2, label, theme::TEXT, Font::Bold);
     ui.hit(pill, Action::Keyboard);
     right = pill.x - 14;
@@ -1109,7 +1128,7 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_key
         let running = s.jobs.iter().filter(|j| j.state == "running").count();
         if running > 0 {
             let label = format!("{running} {}", crate::arabic::tr(if running == 1 { "job" } else { "jobs" }));
-            let pill = Rect::new(right - Font::Small.width(&label) - 22, 6, Font::Small.width(&label) + 22, 18);
+            let pill = Rect::new(right - Font::Small.width(&label) - 22, y + 6, Font::Small.width(&label) + 22, 18);
             ui.canvas.round_tint(pill, 9, theme::CYAN, 36);
             ui.canvas.outline(pill, 9, theme::CYAN, 120);
             ui.canvas.disc((pill.x + 9) * 16, (pill.y + 9) * 16, 3 * 16, theme::CYAN);
@@ -1119,30 +1138,23 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_key
         let pool = percent(s.stats.pool_used as u64, s.stats.pool_size as u64);
         for text in [format!("MEM {pool}%"), format!("CPU {}%", s.cpu.last().unwrap_or(&0))] {
             let x = right - Font::Small.width(&text);
-            ui.canvas.text(x, 8, &text, theme::TEXT, Font::Small);
+            ui.canvas.text(x, y + 8, &text, theme::TEXT, Font::Small);
             right = x - 12;
         }
-        let spark = Rect::new(right - 48, 8, 48, 14);
+        let spark = Rect::new(right - 48, y + 8, 48, 14);
         ui.canvas.chart(spark, &s.cpu[s.cpu.len().saturating_sub(24)..], 100, theme::ACCENT);
         right = spark.x - 14;
     }
 
-    let t = date(s.stats.time);
-    let mut day = format!("{} {} {}", &DAYS[t.weekday % 7][..3], t.day, &MONTHS[(t.month as usize + 11) % 12][..3]);
-    let mut time = format!("{:02}:{:02}", t.hour, t.minute);
-    if crate::arabic::on() {
-        let month = crate::arabic::MONTHS[(t.month as usize + 11) % 12];
-        day = crate::arabic::digits(&format!("{} {} {}", crate::arabic::DAYS[t.weekday % 7], t.day, month));
-        time = crate::arabic::digits(&time);
-    }
+    let (day, time) = widgets::day_and_time(s.stats.time);
     let width = Font::Small.width(&day) + 10 + Font::Bold.width(&time);
     let mut x = (w - width) / 2;
     if x + width > right {
         x = right - width;
     }
     if x > left + 10 {
-        let end = ui.canvas.text(x, 8, &day, theme::DIM, Font::Small);
-        ui.canvas.text(end + 10, 7, &time, theme::TEXT, Font::Bold);
+        let end = ui.canvas.text(x, y + 8, &day, theme::DIM, Font::Small);
+        ui.canvas.text(end + 10, y + 7, &time, theme::TEXT, Font::Bold);
     }
 }
 

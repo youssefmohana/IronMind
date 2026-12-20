@@ -1,43 +1,269 @@
-<p align="center"><img src="logo.svg" width="128" alt="The IronMind logo: a hexagonal ironmind core with a cyan signal through it"></p>
+<p align="center"><img src="docs/assets/banner.png" alt="IronMind: an operating system for AI and security work, on its own kernel, written in Rust. By Youssef A. Mehanna"></p>
 
-# IronMind
+<h3 align="center">An operating system for AI engineers, from the kernel up, in Rust.</h3>
 
-An operating system for AI work, written in Rust. It boots from UEFI and runs on its own kernel, with no Linux underneath.
+<p align="center">
+<b><a href="docs/getting-started.md">Get started</a></b> ·
+<b><a href="#architecture">Architecture</a></b> ·
+<b><a href="#benchmarks-ironmind-against-linux">Benchmarks</a></b> ·
+<b><a href="docs/models.md">Language models</a></b> ·
+<b><a href="docs/windows.md">Windows programs</a></b> ·
+<b><a href="docs/arabic.md">العربية</a></b>
+</p>
 
-By **Youssef A. Mehanna**.
+<p align="center">
+<img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
+<img src="https://img.shields.io/badge/boots-UEFI%20x86--64-3FE0F0?style=flat-square" alt="Boots on UEFI x86-64">
+<img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
+<img src="https://img.shields.io/badge/tests-boots%20%2B%2026%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 26 system checks">
+<img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
+</p>
 
-*Why the name:* iron is what rust is made of, and the mind is the AI it runs. IronMind is the next-generation OS for AI engineering and security work: memory-safe from the kernel up, with every app and AI job held inside its own budget. The logo is an iron core with a signal running through it. (The project folder and crates are still called `rustos`.)
+![The IronMind desktop: a large clock on the wallpaper, the system core ring, a card for a finished job, and the dock](screenshots/desktop.png)
 
-![The IronMind desktop](screenshots/desktop.png)
+> [!IMPORTANT]
+> **IronMind is young.** It boots, runs its desktop, trains networks, chats with a language model and runs simple Windows programs, all on its own kernel. It has only been tested in virtual machines (QEMU, with and without KVM). It has no network yet. Do not install it on a PC you depend on.
 
-![The launcher and the shell](screenshots/shell.png)
+IronMind boots from UEFI straight into its own kernel, with no Linux or Windows underneath. Everything above the firmware is about 25,000 lines of Rust written for it: the scheduler, memory, drivers, file system, shell, desktop and a language-model engine. Every AI job gets its own memory budget and a place in the queue. Native programs run walled off in the processor's user mode. Untrusted apps run as WebAssembly by default.
 
-## Run it
+*Why the name:* iron is what rust is made of, and the mind is the AI it runs. The logo is an iron core with a signal running through it. The crates are still called `rustos`.
 
-From Windows, in this folder (builds inside Ubuntu/WSL, then opens a QEMU window):
+## Two ways to try it
 
-    wsl -e bash -l ./run.sh
+| | How | You get |
+|---|---|---|
+| **In a window** | `wsl -e bash -l ./run.sh` from Windows, or `./run.sh` on Linux | IronMind in QEMU, with the desktop and sound |
+| **In the browser** | `wsl -e bash -l ./demo.sh [folder with .gguf models]` and open <http://localhost:8080/vnc.html?autoconnect=1&resize=scale> | QEMU and noVNC in Docker, with KVM when the computer has it |
 
-### In the browser, with Docker
+Every step, the disk tool and the tests are in **[Getting started](docs/getting-started.md)**.
 
-    wsl -e bash -l ./demo.sh [folder with .gguf models]
+## How it compares
 
-The first build downloads the Rust and Debian images and took about 20 minutes on a slow connection; later starts take seconds. Models are copied when the IronMind disk is first made, and the disk stays in the Docker volume `rustos-disk`. Without access to Docker, the script asks for your Linux password. Then open <http://localhost:8080/vnc.html?autoconnect=1&resize=scale>. The container holds QEMU, which runs IronMind, and noVNC, which shows its screen. Docker cannot run IronMind by itself, because containers share the Linux kernel. noVNC has no sound, so Music plays silently there.
+Same laptop, same Rust code on both sides, medians of several runs. Details are in [Benchmarks](#benchmarks-ironmind-against-linux).
 
-| Script | Purpose |
+| | **IronMind 0.6** | Ubuntu Linux (WSL2) | Windows 11 |
+|---|---|---|---|
+| Kernel | Its own, Rust | Linux, C | NT, C and C++ |
+| Load a 0.5B language model | **0.5 s** | 0.5 s | not measured ¹ |
+| Answers, Qwen2.5-Coder 0.5B | 29.2 tokens/s | 30.2 tokens/s | not measured ¹ |
+| f32 matrix product, all cores | **25.43 GFLOPS** | 24.71 GFLOPS | not measured ¹ |
+| ChaCha20 encryption | **1391.8 MB/s** | 1354.1 MB/s | not measured ¹ |
+| Memory budget for each AI job | Built in, always on | cgroups, set up by hand | Job objects, set up by hand |
+| A job over budget | Stopped alone, all memory back | OOM killer picks a process | Allocation fails |
+| Untrusted apps | WebAssembly sandbox, by default | Containers, by hand | AppContainer, for store apps |
+| Model pinning | SHA-256 checked while loading | By hand | By hand |
+
+¹ Windows needs the same benchmark built as a Windows program. This laptop's Smart App Control blocks unsigned programs, including Rust's own build scripts, and Windows 11 cannot turn it back on once it is off. So these stay unmeasured until the benchmark has a signed build.
+
+IronMind ties Linux on language models within this laptop's noise, and matches or beats it on the six AI and security tests. Both read about 375 MB of weights per token, which is close to what the laptop's memory delivers. The next gains come from reading fewer bytes and from GPUs.
+
+## What's in it
+
+<table>
+<tr><td width="50%">
+
+**For AI work**
+- Chat with GGUF models (Qwen2 and Qwen2.5) in a window or the shell, with answers that appear as they are written
+- Train neural networks and watch them learn in Neural Lab
+- `run bench`: AI and security speed tests, the same code as on Linux
+- Every job has a memory budget and a priority, and waits in a queue when memory is short
+
+</td><td>
+
+**For security work**
+- Memory-safe Rust from the boot code to the apps
+- Users, salted and stretched passwords, file rights checked on every operation
+- A file system that survives power cuts and detects damaged files with CRC-32
+- WebAssembly apps in a sandbox; Windows programs in user mode on their own pages
+
+</td></tr>
+<tr><td>
+
+**For everyday work**
+- A desktop with glass windows, a dock, a launcher, notifications and a live system core
+- Terminal, Files, Editor, Monitor, Calculator, Clock and Music
+- A shell with 124 commands, pipes, scripts and Tab completion
+
+</td><td>
+
+**For Arabic developers**
+- Arabic letters that join and lines that read right to left
+- An Arabic keyboard, switched with Alt+Shift
+- The desktop in Arabic, with Egyptian month names and the Hijri date
+
+</td></tr>
+</table>
+
+<details>
+<summary><b>More screens</b></summary>
+
+| | |
 |---|---|
-| `run.sh` | Build and boot. Add `-display none` for the serial shell only |
-| `demo.sh` | Build and run the Docker demo |
-| `test.py` | Boot in QEMU and test the shell, desktop, sound and disk, with restarts and power cuts. Saves `screenshots/`. Set `MODEL` to a .gguf file to test chatting too |
-| `disk.sh` | Copy files between this computer and the IronMind disk |
-| `cargo test` | Test everything but the kernel, without booting |
-| `cargo run --release -p sh --example host <folder>` | Try the IronMind shell on Linux, with a folder as its disk |
-| `tools/assets.py` | Draw the fonts, icons and logo again. Needs Python with Pillow |
+| ![The shell running neofetch, with a card for a finished training job](screenshots/shell.png) | ![Chat answering a question with a language model](screenshots/9-chat.png) |
+| ![Neural Lab after training](screenshots/3-trained.png) | ![The Benchmark app](screenshots/benchmark.png) |
+| ![Files and Editor](screenshots/4-editor.png) | ![Music playing](screenshots/7-music.png) |
+| ![The terminal in Arabic](screenshots/arabic-terminal.png) | ![The launcher in Arabic](screenshots/arabic-menu.png) |
 
-The disk is the file `disk.img`, created on the first run and kept after that. Copy files only while IronMind is off:
+</details>
 
-    wsl -e bash -l ./disk.sh disk.img put notes.txt /notes.txt
-    wsl -e bash -l ./disk.sh disk.img ls
+## Architecture
+
+IronMind is a single-address-space kernel with one deliberate exception: native programs run in ring 3. Everything that touches hardware lives in `kernel/`. Everything else is a plain Rust crate with no hardware access, so it is tested on Linux with `cargo test` and runs the same there.
+
+```mermaid
+flowchart TB
+    subgraph USER["What you run"]
+        direction LR
+        DESK["Desktop<br/>11 apps"]
+        SHELL["Shell<br/>124 commands"]
+        WASM["WebAssembly apps<br/>sandboxed"]
+        EXE["Windows .exe<br/>ring 3"]
+        JOBS["AI jobs<br/>train · chat · bench"]
+    end
+    subgraph LIBS["Crates without hardware access, tested on Linux"]
+        direction LR
+        UI["ui<br/>drawing, windows"]
+        SH["sh<br/>shell language"]
+        LLM["llm<br/>GGUF, transformer"]
+        AI["ai<br/>admission, tensors"]
+        FS["fs<br/>crash-safe files"]
+        PE["pe<br/>Windows loader"]
+        WM["wasm<br/>interpreter"]
+    end
+    subgraph KERNEL["IronMind kernel · Rust · no_std"]
+        direction LR
+        SCHED["Scheduler<br/>tasks, jobs, budgets"]
+        MEM["Memory<br/>an arena per job"]
+        RING["User mode<br/>GDT, TSS, page rights"]
+        CORES["Helper cores<br/>shared AVX2 math"]
+        USERS["Users and rights"]
+    end
+    subgraph DRV["Drivers"]
+        direction LR
+        NVME["NVMe"]
+        INPUT["Keyboard, mouse"]
+        SOUND["AC97 sound"]
+        GOP["Framebuffer"]
+        APIC["APIC timer"]
+    end
+    HW["x86-64 PC or virtual machine · UEFI"]
+    USER --> LIBS --> KERNEL --> DRV --> HW
+```
+
+| Part | Lines of Rust | What it does |
+|---|---|---|
+| `kernel/` | 5,500 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers |
+| `ui/` | 6,400 | Drawing, fonts, windows, every desktop app, Arabic shaping |
+| `sh/` | 6,400 | The shell language and its 124 commands |
+| `llm/` | 3,800 | GGUF files, tokenizer, transformer, AVX2 assembly |
+| `fs/` | 1,500 | Crash-safe file system with checksums and rights |
+| `ai/`, `wasm/`, `pe/`, `bench/` | 1,800 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
+
+### From power on to the desktop
+
+```mermaid
+flowchart LR
+    FW["UEFI firmware"] --> EXIT["Find the screen<br/>exit boot services"]
+    EXIT --> MEM["Take the largest<br/>free memory block"]
+    MEM --> FP["Turn on SSE, AVX<br/>save areas"]
+    FP --> IDT["Interrupt table<br/>APIC timer, 100 Hz"]
+    IDT --> SMP["Start helper cores"]
+    SMP --> RING["User mode:<br/>GDT, TSS, gate 36"]
+    RING --> TASKS["Scheduler: shell,<br/>supervisor, desktop"]
+    TASKS --> DISK["NVMe and<br/>file system"]
+    DISK --> READY["Desktop and shell<br/>in about 1 s"]
+```
+
+### Tasks and jobs
+
+One core runs every task; the others are helpers that join in on matrix math and never switch tasks. Kernel tasks always run first. Jobs and shell sessions take turns in slices, by priority. A job enters only when its whole budget fits in free memory, so a running job never waits for memory.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Queued: run, app, chat
+    Queued --> Running: its budget fits in free memory
+    Running --> Done: finished
+    Running --> Failed: over budget, fault, bad call
+    Running --> Stopped: kill, or the Stop button
+    Queued --> Stopped: kill
+    Done --> [*]: supervisor returns its memory
+    Failed --> [*]: supervisor returns its memory
+    Stopped --> [*]: supervisor returns its memory
+```
+
+### Memory
+
+| Region | Who uses it | Limit |
+|---|---|---|
+| Kernel heap | Drivers, file system, scheduler, the desktop's four screen buffers | Fixed at boot |
+| Session arenas | Each shell, so a crash restarts only that shell | 2 sessions |
+| AI job pool | One arena per job, opened at its budget and closed in one step when it ends | Everything else, about 1.8 GB of 2 GB |
+| Model weights | Allocated inside the chat job's arena, in 1 GB pages | Counted in its budget |
+
+### A language model answering
+
+```mermaid
+flowchart LR
+    subgraph LOAD["Loading, 0.5 s"]
+        direction TB
+        D1["NVMe: 8 reads of 512 KB<br/>per doorbell"] --> D2["CRC-32 on every core,<br/>PCLMULQDQ"]
+        D2 --> D3["Convert to packed<br/>6-bit and 9-bit weights"]
+        D3 --> D4["Model in 1 GB pages"]
+    end
+    subgraph TOKEN["Each token, about 34 ms"]
+        direction TB
+        T1["24 layers: attention and MLP,<br/>AVX2 on every core"] --> T2["Vocabulary guess<br/>from the high 4 bits"]
+        T2 --> T3["256 best rows<br/>scored exactly"]
+        T3 --> T4["Sample from the<br/>20 most likely"]
+    end
+    LOAD --> TOKEN --> OUT["Text on screen<br/>as it is written"]
+    T4 -. drafts up to 4 tokens<br/>checked in the same pass .-> T1
+```
+
+### A Windows program
+
+```mermaid
+sequenceDiagram
+    participant S as Shell
+    participant J as Job
+    participant P as pe crate
+    participant K as Kernel
+    participant X as hello.exe, ring 3
+    S->>J: app hello.exe
+    J->>P: check headers, lay out, relocate
+    P-->>J: imports point at 16-byte calls
+    J->>K: open the program's pages to ring 3
+    J->>X: iretq to its entry
+    X->>K: int 36: WriteFile(stdout, text)
+    K-->>X: checks the address, writes, returns TRUE
+    X->>K: int 36: ExitProcess(0)
+    K->>K: job done, pages closed, memory back
+    Note over X,K: Reading kernel memory or cli and hlt is a fault: only this job ends
+```
+
+### GPUs: the plan
+
+NVIDIA's driver exists only for Linux and Windows, and CUDA does not run on other kernels. IronMind's answer is to keep the vendor's driver and put a wall around it.
+
+```mermaid
+flowchart LR
+    subgraph IM["IronMind"]
+        J1["Chat job<br/>GPU budget 4 GB"]
+        J2["Training job<br/>GPU budget 8 GB"]
+        Q["GPU queue<br/>and budgets"]
+    end
+    subgraph VM["Small Linux VM"]
+        DRV["NVIDIA driver<br/>and CUDA"]
+    end
+    GPU["GPU"]
+    J1 -- "whole steps,<br/>such as one token" --> Q
+    J2 --> Q
+    Q -- "shared memory" --> DRV
+    DRV -- "IOMMU passthrough" --> GPU
+```
+
+Jobs send whole steps through shared memory, IronMind keeps each job's GPU memory budget and place in the queue, and a crash in the driver takes down only its virtual machine. This is planned, not built.
 
 ## Benchmarks: IronMind against Linux
 
@@ -108,6 +334,9 @@ Answers     start  ███████████████████▍ 
             now    ██████████████████████████████▏  29.2 tokens/s
 ```
 
+<details>
+<summary><b>How IronMind got faster, round by round</b></summary>
+
 **Round 6: loading four times faster.** Measured inside IronMind, loading spent its time on one core while the others waited. Each fix keeps every weight the same, and the answers to the test questions stayed byte for byte the same:
 
 - **Checksum:** every file read is checked with CRC-32. It now folds 64 bytes a step with carry-less multiplication (PCLMULQDQ, the method zlib and Linux use) instead of tables: 0.20 s became 0.03 s.
@@ -138,108 +367,18 @@ Earlier rounds, all still in place:
 3. **Cores:** helpers spin between tokens instead of sleeping. QEMU allocates the guest's memory before boot, as a real machine has it.
 4. **Batches:** the question is read 8 tokens per pass over the weights, each 48 KB piece of a matrix staying in the cache for all 8, so the first word comes 4 times sooner. Drafting guesses up to 4 tokens from earlier in the conversation and checks them in the same pass, keeping answers bit for bit the same; the engine measures what an extra token costs and drafts only when it pays.
 
-## Chat with a language model
+</details>
 
-Copy a Qwen2 or Qwen2.5 chat model in GGUF format to the disk while IronMind is off, then open Chat and click Load:
+## The little things
 
-    wsl -e bash -l ./disk.sh disk.img put model.gguf /models/model.gguf
-
-In the terminal: `chat` loads the first model, `ask <question>` asks it.
-
-Speed depends on KVM, the processor's hardware virtualization. Measured on one laptop with a 0.5B model and 8 cores:
-
-| | With KVM | Emulated |
-|---|---|---|
-| Loading the model | 4.8 s | 36 to 70 s |
-| Answers | 22.6 tokens/s | 0.5 to 1.7 tokens/s |
-| `run bench 512` | 60.8 GFLOPS | 0.9 GFLOPS |
-
-The Docker demo uses KVM whenever the computer has it. For `run.sh` and `test.py`, Ubuntu lets you use it once your account is in the `kvm` group:
-
-    wsl -e sudo usermod -aG kvm $(wsl -e whoami)
-    wsl --shutdown
-
-The second command stops everything that runs in WSL. `run.sh` uses KVM by itself when it can. The engine also runs on Linux, without IronMind:
-
-    cargo run --release -p llm --example chat -- model.gguf ask "What is the capital of France?"
-
-`THREADS=n` sets how many cores it uses. How the two compare is in [Benchmarks](#benchmarks-rustos-against-linux).
-
-**Pinning a model.** A file next to the model with its SHA-256, such as `/models/model.gguf.sha256`, makes `chat` refuse the model unless it matches. IronMind checks it while loading, so a swapped or damaged model never runs. Make it where the model was downloaded, then copy it with the model:
-
-    sha256sum model.gguf > model.gguf.sha256
-    wsl -e bash -l ./disk.sh disk.img put model.gguf.sha256 /models/model.gguf.sha256
-
-## The shell
-
-The Terminal window and the serial port run the same shell, written in Rust for IronMind. It has 116 commands and the shell language most scripts use:
-
-- **Files:** `ls` (with `-l`, `-a`, `-R`, `-h`, `-t`, `-S`), `cd`, `pwd`, `cat`, `cp`, `mv`, `rm -r`, `mkdir -p`, `touch`, `tree`, `find`, `du`, `df`, `stat`, `less`.
-- **Text:** `grep` (with regular expressions and `-i -v -n -c -r -o -w -E -A -B -C`), `sed`, `sort` (with keys), `uniq`, `cut`, `tr`, `head`, `tail`, `wc`, `diff`, `paste`, `column`, `xargs`, `base64`, `sha256sum`, `hexdump`, `bc`, and more.
-- **System:** `ps`, `top`, `kill`, `free`, `uptime`, `date`, `cal`, `uname`, `neofetch`, `lscpu`, `lspci`, `dmesg`, `reboot`, `shutdown`.
-- **Language:** pipes, `>`, `>>`, `<`, `2>&1`, `&&`, `||`, `;`, variables, `$(...)`, `$((...))`, quotes, `*` and `?` and `[...]` in file names, `if`, `for`, `while`, `until`, functions, `alias`, `source`, and `!!` for the last command.
-- **Typing:** colors, Tab completion of commands and paths, suggestions from history (Right arrow takes them), Up and Down for history, Ctrl+C stops a command, Ctrl+L clears, Ctrl+A, E, U, K and W edit the line, Page Up and the mouse wheel scroll.
-- **Users:** `su`, `passwd`, `useradd`, `userdel`, `users`, `whoami`, `id`, `chmod`, `chown`.
-- **IronMind:** `run`, `chat`, `ask`, `app`, `edit <file>` (opens Editor), `open <app>`.
-
-`help` lists every command, `help <command>` explains one. Each shell has its own memory: a mistake in a command restarts only that shell, and the system keeps running.
-
-Compared with bash and GNU coreutils on the same Linux computer, with the same inputs, every tested case gives the same output. Most commands are as fast or faster, and a 20000-round `while` loop takes 63 ms against 126 ms in bash. Some are still slower: sorting by several keys (400 ms against 181 ms), `base64` (77 ms against 40 ms) and `sha256sum` (50 ms against 28 ms).
-
-## Users and file rights
-
-Every file and folder has an owner. The owner can always read and change it, root can do anything, and everyone else gets the rights set with `chmod`: `644` or `o+r` lets them read, `666` or `a+w` lets them change it too, and `600` closes it. To reach a file you need to be able to read every folder above it, so a private folder hides everything inside it. The kernel checks these rights on every file operation, whether it comes from a shell, an app, an AI job or the Files window. A job has the rights of the user who started it.
-
-| Folder | Owner | Others |
-|---|---|---|
-| `/etc` (with `/etc/users`, readable by root only) | root | read |
-| `/home/<user>` | the user | nothing |
-| `/tmp`, `/models` | root | read and add; only the owner of a file can delete it |
-| `/apps`, everything else root makes | root | read |
-
-```
-useradd youssef        # root only: a user with a private /home/youssef
-passwd youssef         # typed twice, never shown
-su youssef             # root needs no password; anyone else does
-chmod 600 notes.txt    # only I can read it
-exit                   # back to who you were before su
-```
-
-Passwords are stored salted and stretched (20,000 rounds of SHA-256, about 20 ms per check), and a wrong one waits 2 seconds before saying so. While root has no password, shells start as root, as on a new machine. After `passwd` for root they start as `guest`, who can read shared files and write only in `/tmp`.
-
-`find`, `tree`, `du` and `ls -R` ask the kernel for a whole folder tree in one call. The file table is kept in memory sorted by path, so a folder and everything in it is one range of it, and nothing is read from disk. On 20,400 files, one pass looking for a name takes 0.63 ms, 2.8 times faster than listing folder by folder, even before counting the trip between the shell and the kernel that each folder would cost. Folders you may not read are skipped.
-
-Disks made by earlier versions keep working: their files become root's, readable by everyone, and the file table is rewritten in the new format on the first change.
-
-## العربية: for Arabic developers
-
-IronMind speaks Arabic, made with developers in Egypt and the Arab world in mind.
-
-<p align="center"><img src="screenshots/arabic-terminal.png" width="49%"> <img src="screenshots/arabic-clock.png" width="49%"></p>
-
-- **Letters join** the way Arabic is written: each letter takes its first, middle, last or alone shape, and lam with alef becomes one letter (لا). Vowel marks sit on their letter.
-- **Right to left:** Arabic lines read from the right. English words, file names and numbers inside them keep their own order, and brackets turn to face the right way, so `echo "مرحبا يا مطوري مصر! IronMind 0.6"` shows the way you would write it. Code and commands in an English line stay left to right.
-- **Arabic keyboard:** Alt+Shift, or the `EN` / `ع` button in the top bar, switches to the Arabic 101 layout, as on Windows. The lam-alef key types لا, Shift gives vowel marks and hamza forms.
-- **Arabic interface:** the `العربية` button in the launcher turns app names, menus, buttons and dates into Arabic. Search finds apps by either name. `English` turns it back.
-- **Dates:** in Arabic, the top bar and Clock show the day and month as used in Egypt (يناير, فبراير...) with Eastern Arabic digits (١٢٣). The Clock also shows the Hijri date, in both languages.
-- **Arabic everywhere:** file and folder names, file contents, the shell and its pipes all take Arabic text. It is stored as UTF-8, so files are the same on any other system.
-
-The Hijri date uses the arithmetic calendar, so it can be one day off the month start announced in Egypt. Window layouts stay left to right in Arabic; only text turns around.
-
-## Requirements
-
-Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
-
-## What works
-
-- **Desktop:** a deep-space look with glass windows, a top bar with the time and the load, a dock with every app, and a live "system core" ring showing processor, AI memory and disk. A launcher finds apps as you type, or runs what you type in the terminal. Windows move, resize, minimize, and snap to the screen edges.
-- **Apps:** Terminal, Chat, Files, Editor, Monitor (processor, memory, jobs), Neural Lab (live view of a training run), Benchmark (AI and security speed, the same tests as on Linux), Music, Calculator, Clock with stopwatch, System.
-- **Sound:** an AC97 driver. Music computes its songs itself, there are no sound files.
-- **Processor cores:** one core runs the system and all tasks. The others help with the math of AI jobs.
-- **AI jobs:** each has a memory budget and a priority. A job that exceeds its budget is stopped on its own and all its memory comes back. Jobs that do not fit wait in a queue.
-- **Storage:** an NVMe disk driver that reads straight into memory, up to 8 large commands at a time, and a file system that survives power cuts and detects damaged files. Training saves the network to `/models/circle.rnn`, and `run infer` loads it. IronMind never formats a disk unless told to with `format --erase`.
-- **Language models:** loads GGUF files and chats with them, with the answer appearing as it is written. Tested with Qwen2.5-Coder 0.5B: the same tokens as Ollama, the same most likely next word, and close scores. IronMind works out the memory a model needs and gives its job exactly that budget.
-- **Tensors:** matrix math in AVX2 or SSE assembly, and neural network training.
+- Cards pop up when a job ends, in green, red or orange, and go away after six seconds.
+- The clock on the wallpaper greets you by the time of day, in English or Arabic.
+- A pinned model (`model.gguf.sha256` next to it) is checked while it loads, so a swapped file never runs.
+- A wrong password waits 2 seconds; passwords take 20,000 rounds of SHA-256.
+- `kill` stops a job at any instruction, and all of its memory comes back at once.
+- The shell's `while` loop runs twice as fast as bash's on the same machine.
+- A mistake in a shell command restarts only that shell; the system keeps running.
+- Pull the power while files are written: the file system comes back with every finished file intact.
 
 ### Keys
 
@@ -252,45 +391,60 @@ Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
 | Ctrl+S | Save in Editor |
 | Space, Left, Right, Up, Down | Music: play or pause, previous, next, louder, quieter |
 
+## Documentation
+
+| Page | What is in it |
+|---|---|
+| [Getting started](docs/getting-started.md) | Run it, the Docker demo, the disk tool, the tests, requirements |
+| [Language models](docs/models.md) | Copying a model to the disk, chatting, KVM, pinning a model |
+| [The shell, users and file rights](docs/shell.md) | The 124 commands, the shell language, users, `chmod` |
+| [Windows programs](docs/windows.md) | Running `.exe` files, how they are walled off, what is missing |
+| [العربية](docs/arabic.md) | Arabic letters, right to left, the Arabic keyboard and calendar |
+
 ## Code
 
 | Folder | Contents |
 |---|---|
+| `kernel/` | Boot, memory, interrupts, tasks, user mode, processor cores, drivers, shell |
 | `ai/` | Job admission policy, tensors, training. No hardware access |
-| `bench/` | The AI and security benchmark, the same code for IronMind and Linux |
-| `fs/` | File system. The design is described at the top of `src/lib.rs` |
 | `llm/` | Language models: GGUF files, tokenizer, transformer. No hardware access |
+| `fs/` | File system. The design is described at the top of `src/lib.rs` |
 | `sh/` | The shell and its commands. No hardware access, so it also runs on Linux |
 | `ui/` | Drawing, windows, apps. No hardware access |
-| `kernel/` | Boot, memory, interrupts, tasks, processor cores, drivers, shell |
+| `pe/` | Reads and lays out Windows programs. No hardware access |
+| `wasm/` | The WebAssembly app runner |
+| `bench/` | The AI and security benchmark, the same code for IronMind and Linux |
+| `tools/` | Fonts, icons, logo and banner, drawn by Python scripts |
 | `docker/` | The browser demo |
-| `aid/` | Early job runner for Linux/Windows. Unfinished and unused |
+| `aid/` | Early job runner for Linux and Windows. Unfinished and unused |
 
 ## Limits
 
 - No network or USB. Sound only on AC97 cards, which virtual machines have and current PCs do not.
-- One NVMe disk, used whole, without partitions. Windows and Linux cannot read it directly. Use `disk.sh`.
-- Every file change rewrites the whole file and the file table, which is slow for very large files.
-- No GPU. CUDA does not run on custom kernels.
+- One NVMe disk, used whole, without partitions. Windows and Linux cannot read it directly; use `disk.sh`.
+- No GPU yet; see [the plan](#gpus-the-plan).
 - All tasks share one processor core. Only matrix math uses the others.
-- Only built-in jobs and commands. There is no way to load programs yet, so Linux programs do not run.
+- Windows programs: console programs that use `GetStdHandle`, `WriteFile` and `ExitProcess` only. Word, PowerPoint and other programs with windows need a real Windows in a virtual machine, which IronMind cannot host yet.
+- Built-in jobs share the kernel's address space. Budgets limit what they allocate, but a faulty built-in job could still write over kernel memory. Windows programs are walled off; built-in jobs are not yet.
+- Chat models: Qwen2 and Qwen2.5 only, one at a time, up to 2048 tokens per conversation. They need a processor with AVX2 to be fast.
 - The shell has no background jobs (`&`), no `case` and no `awk`. `cp` handles files up to 32 MB.
-- Rights are owner and everyone else; there are no groups yet. The desktop has no sign-in screen: the Files window and Terminal use the rights of the user the terminal's shell runs as.
-- Chat models: Qwen2 and Qwen2.5 only, in the formats Q4_0, Q4_K, Q5_0, Q6_K and Q8_0. One at a time, up to 2048 tokens per conversation. Weights take 9 bits each in memory, whatever the file uses.
-- Language models need a processor with AVX2. Without it they run, but far too slowly to be useful.
-- Keyboards: US and Arabic layouts. The fonts cover Latin, Greek, Cyrillic and Arabic letters; other scripts such as Chinese show as question marks. Arabic shows in the desktop, not in the serial console.
-- Jobs share the kernel's address space. Budgets limit what they allocate, but a faulty job can still write over kernel memory.
-- Tested only in QEMU. `test.py` has only run with software emulation; with KVM, the Docker demo was tried by hand. Do not install it on a real PC.
+- Rights are owner and everyone else; there are no groups yet, and the desktop has no sign-in screen.
+- Keyboards: US and Arabic. Fonts cover Latin, Greek, Cyrillic and Arabic.
+- Tested only in QEMU. Do not install it on a real PC.
 
 ## Next steps
 
-The goal is a system that can stand on its own, as Arch Linux does. The order matters, because each step needs the one before:
+Each step needs the one before:
 
-1. Programs: a separate address space for each, and a system call interface. Everything else builds on this.
-2. Loading programs from disk, and a way to write them in Rust.
-3. Network: a driver for virtual machines, TCP/IP, then downloads.
-4. Packages: install, update and remove programs, like `pacman`.
-5. Tasks on all processor cores.
-6. Real PCs: USB, partitions, HD Audio, and a way to install.
-7. Larger AI work: more model families, longer conversations, and GPUs. NVIDIA's driver exists only for Linux and Windows, so IronMind will give the card to a small Linux virtual machine through the IOMMU and run the vendor's own driver there. Jobs send it whole steps, such as one token, through shared memory, and IronMind gives each job a GPU memory budget and a place in the queue. During development the Linux host plays that machine.
-8. Other machines: an ARM64 build, for ARM PCs and Apple Silicon Macs through Asahi Linux's bootloader.
+1. **Programs:** user mode is in, for Windows programs. Next: built-in jobs in user mode too, and a system call interface for programs written in Rust.
+2. **More Windows:** thread-local storage, files and memory functions, so programs built with MSVC and MinGW run.
+3. **Network:** a driver for virtual machines, TCP/IP, then downloads.
+4. **Packages:** install, update and remove programs, like `pacman`.
+5. **Tasks on all processor cores.**
+6. **Real PCs:** USB, partitions, HD Audio, and an installer.
+7. **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
+8. **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
+
+## Who makes it
+
+IronMind is designed and directed by **Youssef A. Mehanna**, with much of the code written together with Claude, an AI model by Anthropic. Every change is checked by booting IronMind in QEMU and running its system tests, and every number in this README was measured, with the method next to it. Where something is not measured yet, the README says so.

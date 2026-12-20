@@ -262,7 +262,7 @@ def desktop(m, ok):
     m.button(False)
     at = m.screen("5-windows")
     # The window in front has orange marks at its corners.
-    assert at(229, 225) == ACCENT and at(129, 125) != ACCENT, (at(229, 225), at(129, 125))
+    assert at(229, 235) == ACCENT and at(129, 135) != ACCENT, (at(229, 235), at(129, 135))
     m.click(*ICONS["System"])
     ok("windows can be dragged")
 

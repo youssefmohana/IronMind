@@ -17,6 +17,7 @@ mod files;
 mod music;
 mod terminal;
 mod wallpaper;
+mod widgets;
 
 pub use clock::seconds;
 pub use desktop::Desktop;

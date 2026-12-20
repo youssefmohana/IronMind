@@ -2,11 +2,15 @@
 //! files in memory, and saves a PPM image.
 //! Usage: cargo run -p ui --example screenshot -- out.ppm [step ...]
 //! A step is `x,y` for a click there, `type:text` to type text and press Enter,
-//! `key:name` for a key such as tab, up or ctrl+c, or `chat` for a conversation.
+//! `key:name` for a key such as tab, up or ctrl+c, `note:text` for a system
+//! message, or `chat` for a conversation.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use ui::{Chat, ChatState, Desktop, Event, FileRow, JobRow, Key, Score, Scores, ShellState, Stats, System, Training};
+
+/// System messages waiting for the desktop, from `note:` steps.
+static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Files in memory. Folders are `None`.
 struct Disk {
@@ -133,7 +137,7 @@ impl System for Host {
         self.shell.cancel();
     }
     fn new_messages(&mut self) -> Vec<String> {
-        Vec::new()
+        std::mem::take(&mut *MESSAGES.lock().unwrap())
     }
     fn jobs(&self) -> Vec<JobRow> {
         let row = |id, name, state, peak: usize, budget: usize, cpu_ms| JobRow {
@@ -290,6 +294,10 @@ fn main() {
                 n if n.starts_with("ctrl+") => Key::Ctrl(n.as_bytes()[5]),
                 n => n.chars().map(Key::Char).next().expect("a key"),
             });
+        } else if let Some(text) = step.strip_prefix("note:") {
+            // A system message, such as "[job 5] done hello.exe exited with 0".
+            MESSAGES.lock().unwrap().push(text.into());
+            d.refresh();
         } else if step == "lang:ar" {
             ui::arabic::set(true);
         } else if let Some(text) = step.strip_prefix("text:") {
