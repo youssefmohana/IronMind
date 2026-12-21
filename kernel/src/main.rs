@@ -38,6 +38,7 @@ fn main() -> Status {
     let screen = find_screen();
     let map = unsafe { boot::exit_boot_services(None) };
     cpu::irq_off();
+    cpu::set_core(0);
 
     console::init(screen);
     println!("IronMind 0.6");
@@ -51,7 +52,7 @@ fn main() -> Status {
     interrupts::init();
     input::init();
     let helpers = smp::start(low_page);
-    user::init();
+    user::init(helpers as usize + 1);
     sched::init(screen.map(|_| desktop::task as extern "C" fn() -> !));
     sched::start_sessions(session::task);
     session::set_boot_clock(desktop::read_clock());
@@ -78,6 +79,7 @@ fn main() -> Status {
         println!("shells start as guest: su <user> to sign in");
     }
     println!("Type 'help' for commands.\n");
+    smp::join();
     cpu::irq_on();
     shell::run()
 }
@@ -99,6 +101,7 @@ fn find_screen() -> Option<Framebuffer> {
 /// Report an error the kernel cannot recover from, and stop.
 pub fn fatal(args: core::fmt::Arguments) -> ! {
     cpu::irq_off();
+    interrupts::stop_others();
     unsafe { CONSOLE.force_unlock() };
     console::reclaim_screen();
     println!("\nKERNEL HALTED: {args}");

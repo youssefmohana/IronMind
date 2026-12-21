@@ -5,9 +5,13 @@
 //! so does each shell session. The timer preempts jobs and sessions, so neither a
 //! busy nor a stuck one can block the rest. Like a job, a session has its own
 //! memory, and a crash only restarts it.
+//!
+//! Every core runs tasks. They share one task table; each core picks the next
+//! ready task that no other core runs, and has an idle task of its own. On the
+//! other cores, idle time goes to the shared math of `smp`.
 
-use crate::cpu::{self, FpState, Global};
-use crate::interrupts::{segments, yield_now, Frame};
+use crate::cpu::{self, FpState, Global, MAX_CORES};
+use crate::interrupts::{kick, segments, yield_now, Frame};
 use crate::{jobs, log, memory, smp};
 use ai::admit::{admit, Priority, Waiting};
 use alloc::alloc::{alloc, dealloc, Layout};
@@ -15,10 +19,11 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 pub const SHELL: usize = 0;
 const SUPERVISOR: usize = 1;
+/// The first core's idle task. The other cores' come after the sessions.
 const IDLE: usize = 2;
 pub const DESKTOP: usize = 3;
 const FIRST_JOB: usize = 4;
@@ -36,6 +41,21 @@ fn slots() -> usize {
 fn history() -> usize {
     8 * memory::max_jobs()
 }
+/// Jobs and sessions: tasks with their own memory, which the timer preempts.
+fn is_user(task: usize) -> bool {
+    (FIRST_JOB..slots()).contains(&task)
+}
+fn idle_task(core: usize) -> usize {
+    if core == 0 { IDLE } else { slots() + core - 1 }
+}
+fn is_idle(task: usize) -> bool {
+    task == IDLE || task >= slots()
+}
+/// Every task, the idle tasks of all cores included.
+const MOST_TASKS: usize = 64 + MAX_CORES;
+/// For `ON_CPU`: on no core.
+const NO_CORE: u8 = u8::MAX;
+const NO_TASK: usize = usize::MAX;
 const STACK: usize = 128 << 10;
 /// The shell nests deeply.
 const SESSION_STACK: usize = 1 << 20;
@@ -148,6 +168,8 @@ struct Task {
     kill: bool,
     /// Tick at which a blocked task wakes by itself, or 0.
     wake_at: u64,
+    /// Woken while it was not blocked yet, see `block_unless`.
+    woken: bool,
     fp: FpState,
     /// For a program in user mode: the kernel stack its interrupts land on.
     user_top: usize,
@@ -165,6 +187,7 @@ impl Task {
         in_kernel: false,
         kill: false,
         wake_at: 0,
+        woken: false,
         fp: FpState::new(),
         user_top: 0,
         gs: 0,
@@ -195,6 +218,7 @@ impl Task {
         self.in_kernel = false;
         self.kill = false;
         self.wake_at = 0;
+        self.woken = false;
         self.user_top = 0;
         self.gs = 0;
         self.state = TaskState::Ready;
@@ -205,17 +229,32 @@ struct Sched {
     tasks: Vec<Task>,
     jobs: Vec<Job>,
     next_id: u32,
-    last_job: usize,
+    /// The job or session each core ran last, for round robin.
+    last_job: [usize; MAX_CORES],
 }
 
 static SCHED: Global<Sched> = Global::new(Sched {
     tasks: Vec::new(),
     jobs: Vec::new(),
     next_id: 1,
-    last_job: FIRST_JOB,
+    last_job: [FIRST_JOB; MAX_CORES],
 });
-static CURRENT: AtomicUsize = AtomicUsize::new(SHELL);
+/// The task each core runs. The first core starts as the shell.
+static CURRENT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(SHELL) }; MAX_CORES];
+/// The core each task runs on, or `NO_CORE`. A task that a core switched away
+/// from stays on it until that core has left the task's stack, see `switched`.
+static ON_CPU: [AtomicU8; MOST_TASKS] = [const { AtomicU8::new(NO_CORE) }; MOST_TASKS];
+/// The task each core just switched away from, for `switched`, and what became of it.
+static PREV: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(NO_TASK) }; MAX_CORES];
+static PREV_STATE: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(LEFT_WAITING) }; MAX_CORES];
+const LEFT_WAITING: u8 = 0;
+const LEFT_DEAD: u8 = 1;
+/// A job or session that could go on running, on another core.
+const LEFT_READY: u8 = 2;
+/// Ticks of the first core's timer: the system's clock.
 static TICKS: AtomicU64 = AtomicU64::new(0);
+/// Ticks of all cores' timers, and those that found a core idle.
+static ALL_TICKS: AtomicU64 = AtomicU64::new(0);
 static IDLE_TICKS: AtomicU64 = AtomicU64::new(0);
 static SUPERVISOR_WORK: AtomicBool = AtomicBool::new(false);
 /// What ended a session that crashed, until the supervisor restarts it.
@@ -237,23 +276,28 @@ fn new_stack() -> *mut u8 {
 
 /// Number of the running task.
 pub fn current() -> usize {
-    CURRENT.load(Ordering::Relaxed)
+    cpu::without_irqs(|| CURRENT[cpu::core()].load(Ordering::Relaxed))
 }
 
 /// Timer ticks since boot.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
+/// Ticks in which the processor was idle: those of all cores, scaled to `ticks`.
 pub fn idle_ticks() -> u64 {
-    IDLE_TICKS.load(Ordering::Relaxed)
+    let all = ALL_TICKS.load(Ordering::Relaxed).max(1);
+    (IDLE_TICKS.load(Ordering::Relaxed) as u128 * ticks() as u128 / all as u128) as u64
 }
 
-/// The code that called this becomes the shell task.
+/// The code that called this becomes the shell task. The other cores' idle
+/// tasks are what they run now, see `smp`.
 pub fn init(desktop: Option<extern "C" fn() -> !>) {
     let (a, b, c) = (new_stack(), new_stack(), new_stack());
     assert!(!a.is_null() && !b.is_null() && !c.is_null());
+    let cores = smp::cores() as usize;
+    assert!(slots() + cores - 1 <= MOST_TASKS);
     // Built outside the lock, on the kernel heap: no job runs yet.
-    let tasks: Vec<Task> = (0..slots()).map(|_| Task::FREE).collect();
+    let tasks: Vec<Task> = (0..slots() + cores - 1).map(|_| Task::FREE).collect();
     let jobs = alloc::vec![Job::EMPTY; history()];
     crate::windows::init(slots());
     crate::apps::init(memory::max_jobs());
@@ -261,10 +305,17 @@ pub fn init(desktop: Option<extern "C" fn() -> !>) {
         s.tasks = tasks;
         s.jobs = jobs;
         s.tasks[SHELL].state = TaskState::Ready;
+        ON_CPU[SHELL].store(0, Ordering::Relaxed);
         s.tasks[SUPERVISOR].prepare(a, STACK, supervisor);
         s.tasks[IDLE].prepare(b, STACK, idle);
         if let Some(entry) = desktop {
             s.tasks[DESKTOP].prepare(c, STACK, entry);
+        }
+        for core in 1..cores {
+            let t = idle_task(core);
+            s.tasks[t].state = TaskState::Ready;
+            ON_CPU[t].store(core as u8, Ordering::Relaxed);
+            CURRENT[core].store(t, Ordering::Relaxed);
         }
     });
 }
@@ -281,7 +332,7 @@ pub fn start_sessions(entry: extern "C" fn() -> !) {
 
 /// The session that is running, if one is.
 pub fn current_session() -> Option<usize> {
-    CURRENT.load(Ordering::Relaxed).checked_sub(first_session()).filter(|&n| n < SESSIONS)
+    current().checked_sub(first_session()).filter(|&n| n < SESSIONS)
 }
 
 /// The user of each shell session. Root at first, see `users`.
@@ -298,8 +349,7 @@ pub fn session_user(n: usize) -> u16 {
 /// Whose rights the current task has: its session's or its job's user. The
 /// desktop acts for the user of the window's session, the rest of the kernel as root.
 pub fn current_user() -> u16 {
-    let current = CURRENT.load(Ordering::Relaxed);
-    match current {
+    match current() {
         DESKTOP => session_user(crate::session::WINDOW),
         t if (first_session()..slots()).contains(&t) => session_user(t - first_session()),
         t if (FIRST_JOB..first_session()).contains(&t) => SCHED.with(|s| s.jobs[s.tasks[t].job].user),
@@ -326,19 +376,18 @@ pub fn wake_session(n: usize) {
         }
         if s.tasks[slot].state == TaskState::Ready {
             s.tasks[slot].quantum = Priority::High.quantum();
-            s.last_job = slot;
+            s.last_job[cpu::core()] = slot;
         }
     });
+    kick_idle();
 }
 
 /// Sleep for a number of ticks, or until woken.
 pub fn sleep(ticks: u64) {
-    let current = CURRENT.load(Ordering::Relaxed);
-    cpu::without_irqs(|| {
-        SCHED.with(|s| {
-            s.tasks[current].wake_at = TICKS.load(Ordering::Relaxed) + ticks.max(1);
-            s.tasks[current].state = TaskState::Blocked;
-        })
+    let current = current();
+    SCHED.with(|s| {
+        s.tasks[current].wake_at = TICKS.load(Ordering::Relaxed) + ticks.max(1);
+        s.block(current);
     });
     yield_now();
     SCHED.with(|s| s.tasks[current].wake_at = 0);
@@ -347,22 +396,31 @@ pub fn sleep(ticks: u64) {
 /// Whether a fault right now is a job's own. Call only if the interrupted code
 /// had interrupts on, which means that no kernel lock is held.
 pub fn job_at_fault() -> bool {
-    let current = CURRENT.load(Ordering::Relaxed);
-    current >= FIRST_JOB && SCHED.with(|s| !s.tasks[current].in_kernel)
+    let current = current();
+    is_user(current) && SCHED.with(|s| !s.tasks[current].in_kernel)
 }
 
 /// Run `f` on behalf of the current task as kernel code. Its allocations come
 /// from the kernel heap and not from the job's budget, and the job cannot be
 /// stopped halfway. Kernel tasks run `f` as it is.
 pub fn kernel_call<R>(f: impl FnOnce() -> R) -> R {
-    let current = CURRENT.load(Ordering::Relaxed);
-    if current < FIRST_JOB {
+    let current = current();
+    if !is_user(current) {
         return f();
     }
-    SCHED.with(|s| {
+    // Another core may have stopped the job while it ran here. Then it must not
+    // start kernel work, such as taking a lock, that nobody would finish.
+    let stopped = SCHED.with(|s| {
+        if s.tasks[current].state == TaskState::Dead {
+            return true;
+        }
         s.tasks[current].in_kernel = true;
         memory::set_current(memory::NO_ARENA);
+        false
     });
+    if stopped {
+        stop_here();
+    }
     let r = f();
     let killed = SCHED.with(|s| {
         s.tasks[current].in_kernel = false;
@@ -393,13 +451,15 @@ impl<T> Mutex<T> {
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let current = CURRENT.load(Ordering::Relaxed);
+        let current = current();
+        // Idle tasks never wait, so every task that may has a bit.
+        debug_assert!(current < 64);
         loop {
             let taken = self.state.with(|(locked, waiting)| {
                 if *locked {
                     *waiting |= 1u64 << current;
                     // Sleep before anyone can unlock, so that no wake-up is missed.
-                    SCHED.with(|s| s.tasks[current].state = TaskState::Blocked);
+                    SCHED.with(|s| s.block(current));
                     return false;
                 }
                 *locked = true;
@@ -412,7 +472,7 @@ impl<T> Mutex<T> {
         }
         let r = f(unsafe { &mut *self.value.get() });
         let waiting = self.state.with(|s| core::mem::replace(s, (false, 0)).1);
-        for task in (0..slots()).filter(|t| waiting >> t & 1 == 1) {
+        for task in (0..slots().min(64)).filter(|t| waiting >> t & 1 == 1) {
             wake(task);
         }
         r
@@ -427,10 +487,14 @@ extern "C" fn idle() -> ! {
 
 /// Called with interrupts off. Returns the stack pointer to resume from.
 pub fn switch(frame: &mut Frame, tick: bool) -> usize {
-    let current = CURRENT.load(Ordering::Relaxed);
+    let core = cpu::core();
+    let current = CURRENT[core].load(Ordering::Relaxed);
     if tick {
+        ALL_TICKS.fetch_add(1, Ordering::Relaxed);
+        IDLE_TICKS.fetch_add(is_idle(current) as u64, Ordering::Relaxed);
+    }
+    if tick && core == 0 {
         let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
-        IDLE_TICKS.fetch_add((current == IDLE) as u64, Ordering::Relaxed);
         SCHED.with(|s| {
             for t in s.tasks.iter_mut().filter(|t| t.wake_at != 0 && t.wake_at <= now) {
                 t.wake_at = 0;
@@ -440,7 +504,7 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             }
         });
     }
-    if current >= FIRST_JOB {
+    if is_user(current) {
         let stack = SCHED.with(|s| s.tasks[current].stack);
         if unsafe { (stack as *const u64).read() } != CANARY {
             // The overflow may have damaged neighbouring kernel memory.
@@ -450,26 +514,35 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
     }
     SCHED.with(|s| {
         s.tasks[current].rsp = frame as *mut Frame as usize;
-        if tick && current >= FIRST_JOB {
+        if tick && is_user(current) {
             if current < first_session() {
                 s.jobs[s.tasks[current].job].cpu_ticks += 1;
             }
             s.tasks[current].quantum = s.tasks[current].quantum.saturating_sub(1);
         }
-        let next = s.pick();
-        if next >= FIRST_JOB && s.tasks[next].quantum == 0 {
+        let next = s.pick(core);
+        if is_user(next) && s.tasks[next].quantum == 0 {
             s.tasks[next].quantum = if next >= first_session() {
                 Priority::Normal.quantum()
             } else {
                 s.jobs[s.tasks[next].job].priority.quantum()
             };
-            s.last_job = next;
+            s.last_job[core] = next;
         }
         if next != current {
             let from = &raw mut s.tasks[current].fp;
             let to = &raw const s.tasks[next].fp;
             unsafe { cpu::switch_fp(from, to) };
-            CURRENT.store(next, Ordering::Relaxed);
+            CURRENT[core].store(next, Ordering::Relaxed);
+            ON_CPU[next].store(core as u8, Ordering::Relaxed);
+            // The lock's release orders this before any core can pick `current`.
+            PREV[core].store(current, Ordering::Relaxed);
+            let left = match s.tasks[current].state {
+                TaskState::Dead => LEFT_DEAD,
+                TaskState::Ready if is_user(current) => LEFT_READY,
+                _ => LEFT_WAITING,
+            };
+            PREV_STATE[core].store(left, Ordering::Relaxed);
             if s.tasks[next].gs != s.tasks[current].gs {
                 // The kernel never uses GS, so only programs see the change.
                 unsafe { cpu::wrmsr(GS_BASE, s.tasks[next].gs) };
@@ -477,37 +550,88 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             if s.tasks[next].user_top != 0 {
                 crate::user::set_kernel_stack(s.tasks[next].user_top);
             }
-            let arena = next >= FIRST_JOB && !s.tasks[next].in_kernel;
+            let arena = is_user(next) && !s.tasks[next].in_kernel;
             memory::set_current(if arena { next - FIRST_JOB } else { memory::NO_ARENA });
         }
         s.tasks[next].rsp
     })
 }
 
+/// Called by every interrupt on its way out, on the stack of the task it resumes.
+/// The core has left the stack of the task it switched away from, so now other
+/// cores may run that task.
+pub extern "win64" fn switched() {
+    let core = cpu::core();
+    let prev = PREV[core].swap(NO_TASK, Ordering::Relaxed);
+    if prev == NO_TASK {
+        return;
+    }
+    ON_CPU[prev].store(NO_CORE, Ordering::Release);
+    match PREV_STATE[core].load(Ordering::Relaxed) {
+        // Its memory can go now.
+        LEFT_DEAD => wake_supervisor(),
+        // A kernel task or another job took this core: an idle one can go on with it.
+        LEFT_READY => kick_idle(),
+        _ => {}
+    }
+}
+
+/// Make an idle core pick a task now, rather than at its next tick.
+fn kick_idle() {
+    cpu::without_irqs(|| {
+        let me = cpu::core();
+        let cores = smp::cores() as usize;
+        if let Some(c) = (0..cores).find(|&c| c != me && CURRENT[c].load(Ordering::Relaxed) == idle_task(c)) {
+            kick(c);
+        }
+    })
+}
+
 impl Sched {
+    /// Whether `core` may run the task: it is ready, and no other core runs it.
+    fn free_for(&self, task: usize, core: usize) -> bool {
+        let on = ON_CPU[task].load(Ordering::Acquire);
+        self.tasks[task].state == TaskState::Ready && (on == NO_CORE || on as usize == core)
+    }
+
     /// Kernel tasks first, then jobs and sessions in turn.
-    fn pick(&self) -> usize {
+    fn pick(&self, core: usize) -> usize {
         for t in [SUPERVISOR, SHELL, DESKTOP] {
-            if self.tasks[t].state == TaskState::Ready {
+            if self.free_for(t, core) {
                 return t;
             }
         }
         // Finish the current slice, including one that a kernel task interrupted.
-        let last = self.last_job;
-        if self.tasks[last].state == TaskState::Ready && self.tasks[last].quantum > 0 {
+        let last = self.last_job[core];
+        if self.free_for(last, core) && self.tasks[last].quantum > 0 {
             return last;
         }
         let turns = slots() - FIRST_JOB;
         (1..=turns)
             .map(|i| FIRST_JOB + (last - FIRST_JOB + i) % turns)
-            .find(|&t| self.tasks[t].state == TaskState::Ready)
-            .unwrap_or(IDLE)
+            .find(|&t| self.free_for(t, core))
+            .unwrap_or(idle_task(core))
+    }
+
+    /// The running task waits. A task that ended stays dead.
+    fn block(&mut self, task: usize) {
+        if self.tasks[task].state == TaskState::Ready {
+            self.tasks[task].state = TaskState::Blocked;
+        }
     }
 
     /// Mark a task dead and wake the supervisor to clean up, in one step: a dead
     /// task never runs again, so waking the supervisor after this, from the task
-    /// itself, is lost if a timer tick comes in between.
+    /// itself, is lost if a timer tick comes in between. A task that another
+    /// core runs right now stops there at once.
     fn finish(&mut self, slot: usize, state: JobState, result: Text) {
+        if self.tasks[slot].state == TaskState::Dead {
+            return;
+        }
+        let on = ON_CPU[slot].load(Ordering::Relaxed);
+        if on != NO_CORE && on as usize != cpu::core() {
+            kick(on as usize);
+        }
         if slot >= first_session() {
             CRASHES.with(|c| c[slot - first_session()] = Some(result));
         } else {
@@ -533,18 +657,32 @@ impl Sched {
 }
 
 pub fn wake(task: usize) {
-    SCHED.with(|s| {
+    let woke = SCHED.with(|s| {
         if s.tasks[task].state == TaskState::Blocked {
             s.tasks[task].state = TaskState::Ready;
+            return true;
         }
+        // It may be about to block: then it must not.
+        s.tasks[task].woken = true;
+        false
     });
+    if woke {
+        kick_idle();
+    }
 }
 
-/// Sleep until woken, unless `ready` already holds.
+/// Sleep until woken, unless `ready` already holds. Whoever makes `ready` hold
+/// must then call `wake`: from another core that can happen between the check
+/// and blocking, and then the task does not block.
 pub fn block_unless(ready: impl Fn() -> bool) {
-    cpu::without_irqs(|| {
-        if !ready() {
-            SCHED.with(|s| s.tasks[CURRENT.load(Ordering::Relaxed)].state = TaskState::Blocked);
+    let current = current();
+    SCHED.with(|s| s.tasks[current].woken = false);
+    if ready() {
+        return;
+    }
+    SCHED.with(|s| {
+        if !s.tasks[current].woken {
+            s.block(current);
         }
     });
     yield_now();
@@ -622,25 +760,32 @@ pub fn result(id: u32) -> Text {
 /// Mark the running job as failed. It must not run any further.
 pub fn fail_current(reason: fmt::Arguments) {
     let text = Text::new(reason);
-    SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Failed, text));
+    let current = current();
+    SCHED.with(|s| s.finish(current, JobState::Failed, text));
 }
 
 /// Mark the running job as done with `result`. It must not run any further.
 pub fn end_current(result: Text) {
-    SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Done, result));
+    let current = current();
+    SCHED.with(|s| s.finish(current, JobState::Done, result));
 }
 
 const GS_BASE: u32 = 0xC000_0101;
 
 /// The running program's thread block, which it reads through GS.
 pub fn set_gs(teb: u64) {
-    SCHED.with(|s| s.tasks[CURRENT.load(Ordering::Relaxed)].gs = teb);
-    unsafe { cpu::wrmsr(GS_BASE, teb) };
+    // On the core that runs the task, which `switch` keeps up to date.
+    cpu::without_irqs(|| {
+        let current = current();
+        SCHED.with(|s| s.tasks[current].gs = teb);
+        unsafe { cpu::wrmsr(GS_BASE, teb) };
+    })
 }
 
 /// The running task is about to enter user mode; its interrupts land below `top`.
 pub fn set_user_stack(top: usize) {
-    SCHED.with(|s| s.tasks[CURRENT.load(Ordering::Relaxed)].user_top = top);
+    let current = current();
+    SCHED.with(|s| s.tasks[current].user_top = top);
 }
 
 /// Job table, oldest first.
@@ -660,12 +805,13 @@ pub fn jobs() -> Vec<Job> {
 }
 
 extern "C" fn job_main() -> ! {
+    let current = current();
     let (id, kind) = SCHED.with(|s| {
-        let j = &s.jobs[s.tasks[CURRENT.load(Ordering::Relaxed)].job];
+        let j = &s.jobs[s.tasks[current].job];
         (j.id, j.kind)
     });
     let result = jobs::run(id, kind);
-    SCHED.with(|s| s.finish(CURRENT.load(Ordering::Relaxed), JobState::Done, result));
+    SCHED.with(|s| s.finish(current, JobState::Done, result));
     stop_here()
 }
 
@@ -691,7 +837,7 @@ extern "C" fn supervisor() -> ! {
 fn restart_sessions() {
     let entry: extern "C" fn() -> ! = unsafe { core::mem::transmute(SESSION_ENTRY.load(Ordering::Relaxed)) };
     for slot in first_session()..slots() {
-        let stack = SCHED.with(|s| (s.tasks[slot].state == TaskState::Dead).then_some(s.tasks[slot].stack));
+        let stack = SCHED.with(|s| (s.tasks[slot].state == TaskState::Dead && off_cpu(slot)).then_some(s.tasks[slot].stack));
         if let Some(stack) = stack {
             memory::reset_arena(slot - FIRST_JOB);
             let reason = CRASHES.with(|c| c[slot - first_session()]).unwrap_or(Text::EMPTY);
@@ -701,10 +847,16 @@ fn restart_sessions() {
     }
 }
 
+/// Whether no core runs the task, or is still on its stack. A dead task can
+/// still be on another core for a moment; `switched` wakes the supervisor then.
+fn off_cpu(task: usize) -> bool {
+    ON_CPU[task].load(Ordering::Acquire) == NO_CORE
+}
+
 /// Release the memory of one finished job.
 fn reap_one() -> bool {
     let dead = SCHED.with(|s| {
-        let t = (FIRST_JOB..first_session()).find(|&t| s.tasks[t].state == TaskState::Dead)?;
+        let t = (FIRST_JOB..first_session()).find(|&t| s.tasks[t].state == TaskState::Dead && off_cpu(t))?;
         let index = s.tasks[t].job;
         s.jobs[index].peak = memory::arena_peak(t - FIRST_JOB);
         Some((t, s.tasks[t].stack, s.jobs[index]))
@@ -733,6 +885,7 @@ fn start_jobs() {
             // Free memory is fragmented. Retry when another job ends.
             break;
         }
+        kick_idle();
     }
 }
 

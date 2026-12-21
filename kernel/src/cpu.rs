@@ -3,7 +3,7 @@
 use core::arch::asm;
 use core::arch::x86_64::_rdtsc;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 pub fn outb(port: u16, v: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack)) }
@@ -70,31 +70,71 @@ pub fn without_irqs<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Shared kernel state. All tasks run on one CPU core, so turning interrupts off
-/// is enough for exclusive access. Taking the same lock twice is a bug and panics.
+/// Most processor cores IronMind uses: the first and up to 31 helpers.
+pub const MAX_CORES: usize = 32;
+
+static RDTSCP: AtomicBool = AtomicBool::new(false);
+/// Core numbers by local APIC id, for CPUs without `rdtscp`.
+static BY_APIC: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+
+/// Give this core its number. The first core is 0.
+pub fn set_core(n: usize) {
+    if cpuid(0x8000_0000)[0] >= 0x8000_0001 && cpuid(0x8000_0001)[3] >> 27 & 1 == 1 {
+        unsafe { wrmsr(0xC000_0103, n as u64) }; // TSC_AUX, which `rdtscp` returns
+        RDTSCP.store(true, Ordering::Relaxed);
+    }
+    BY_APIC[(cpuid(1)[1] >> 24) as usize].store(n as u8, Ordering::Relaxed);
+}
+
+/// The number of the core this runs on. A task can move to another core at any
+/// timer tick, so only trust it while interrupts are off.
+pub fn core() -> usize {
+    if RDTSCP.load(Ordering::Relaxed) {
+        let aux: u32;
+        unsafe { asm!("rdtscp", out("eax") _, out("edx") _, out("ecx") aux, options(nomem, nostack)) };
+        aux as usize
+    } else {
+        BY_APIC[(cpuid(1)[1] >> 24) as usize].load(Ordering::Relaxed) as usize
+    }
+}
+
+/// Shared kernel state behind a spinlock. Interrupts stay off while it is held,
+/// so the holder is never preempted and no core waits long. Taking the same lock
+/// twice on one core is a bug and panics.
 pub struct Global<T> {
-    busy: AtomicBool,
+    /// The core that holds the lock, plus 1, or 0.
+    owner: AtomicU32,
     value: UnsafeCell<T>,
 }
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
     pub const fn new(value: T) -> Self {
-        Global { busy: AtomicBool::new(false), value: UnsafeCell::new(value) }
+        Global { owner: AtomicU32::new(0), value: UnsafeCell::new(value) }
     }
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         without_irqs(|| {
-            if self.busy.swap(true, Ordering::Relaxed) {
-                panic!("kernel lock taken twice");
+            if self.owner.compare_exchange(0, 1 + core() as u32, Ordering::Acquire, Ordering::Relaxed).is_err() {
+                let me = 1 + core() as u32;
+                loop {
+                    let owner = self.owner.load(Ordering::Relaxed);
+                    if owner == me {
+                        panic!("kernel lock taken twice");
+                    }
+                    if owner == 0 && self.owner.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
             }
             let r = f(unsafe { &mut *self.value.get() });
-            self.busy.store(false, Ordering::Relaxed);
+            self.owner.store(0, Ordering::Release);
             r
         })
     }
     /// Break the lock. Only for the final message before halting.
     pub unsafe fn force_unlock(&self) {
-        self.busy.store(false, Ordering::Relaxed);
+        self.owner.store(0, Ordering::Release);
     }
 }
 
@@ -185,5 +225,18 @@ pub unsafe fn switch_fp(from: *mut FpState, to: *const FpState) {
     } else {
         asm!("fxsave64 [{}]", in(reg) from);
         asm!("fxrstor64 [{}]", in(reg) to);
+    }
+}
+
+/// Forget all cached page translations of this core, global ones included.
+pub fn flush_tlb() {
+    unsafe {
+        let cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4);
+        if cr4 >> 7 & 1 == 1 {
+            asm!("mov cr4, {}", "mov cr4, {}", in(reg) cr4 & !(1 << 7), in(reg) cr4);
+        } else {
+            asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _);
+        }
     }
 }
