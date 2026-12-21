@@ -665,6 +665,30 @@ def chat_test(ok, model):
         os.remove(disk)
 
 
+def spin_shares(m, ids, seconds=6):
+    """Start an endless job for each of ids, and return how much of a core each
+    got: CPU time in ps against IronMind's own clock, over a few seconds."""
+    for i in ids:
+        m.send("run spin")
+        m.expect(f"job {i} queued")
+    time.sleep(2)
+
+    def sample():
+        m.send("uptime")
+        now = float(m.expect(r"up (\d+\.\d{3}) s")[1])
+        m.send("ps")
+        used = [float(m.expect(rf" {i}  spin +running .*? (\d+\.\d\d)s")[1]) for i in ids]
+        return now, used
+
+    start, before = sample()
+    time.sleep(seconds)
+    end, after = sample()
+    for i in ids:
+        m.send(f"kill {i}")
+        m.expect(rf"\[job {i}\] stopped")
+    return [(b - a) / (end - start) for a, b in zip(before, after)]
+
+
 def main():
     ok = lambda s: print("ok  ", s, flush=True)
     model = os.environ.get("MODEL")
@@ -703,7 +727,9 @@ def main():
     m = Machine(disk)
     try:
         pool, cores = map(int, m.expect(r"(\d+) MB for AI jobs, (\d+) processor cores", 180).groups())
-        assert cores > 1 or os.cpu_count() == 1, "the other cores did not start"
+        # As many as qemu.sh gives the machine.
+        given = int(os.environ.get("CORES") or min(8, os.cpu_count()))
+        assert cores == given, f"{cores} of {given} cores started"
         m.expect("ironmind> ")
         ok(f"boots on {cores} cores, {pool} MB for AI jobs")
 
@@ -746,17 +772,26 @@ def main():
         m.expect(r"AI job pool +0 MB used")
         ok("killed jobs return all memory")
 
+        shares = spin_shares(m, (n + 9, n + 10))
+        if cores >= 3:
+            # Each has a core of its own, next to the shell and desktop.
+            assert min(shares) >= 0.85, (shares, cores)
+        else:
+            # They share with each other and the desktop: evenly, and most of it.
+            assert sum(shares) >= 0.5 * cores and min(shares) >= 0.8 * max(shares), (shares, cores)
+        ok(f"two endless jobs on {cores} cores each get {' and '.join(f'{s:.2f}' for s in shares)} of a core")
+
         big = pool * 6 // 10
-        for i in (n + 9, n + 10):
+        for i in (n + 11, n + 12):
             m.send(f"run spin --mem {big}M")
             m.expect(f"job {i} queued")
         m.send("ps")
-        m.expect(rf" {n + 9}  spin +running")
-        m.expect(rf" {n + 10}  spin +queued")
-        m.send(f"kill {n + 9}")
-        m.expect(rf"\[job {n + 9}\] stopped")
+        m.expect(rf" {n + 11}  spin +running")
+        m.expect(rf" {n + 12}  spin +queued")
+        m.send(f"kill {n + 11}")
+        m.expect(rf"\[job {n + 11}\] stopped")
         m.send("ps")
-        m.expect(rf" {n + 10}  spin +running")
+        m.expect(rf" {n + 12}  spin +running")
         ok("a job that does not fit waits, then starts")
 
         m.send("run spin --mem 900G")

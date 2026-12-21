@@ -7,7 +7,7 @@
 //! Kernel data must never be allocated while a job is the current task, because
 //! it would vanish with the job. Shared kernel state is sized once at boot, from the kernel heap, for that reason.
 
-use crate::cpu::Global;
+use crate::cpu::{self, Global, MAX_CORES};
 use crate::sched::SESSIONS;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
@@ -64,8 +64,8 @@ const NO_HEAP: Heap = Heap::empty();
 static POOLS: Global<[Heap; MAX_POOLS]> = Global::new([NO_HEAP; MAX_POOLS]);
 /// Jobs first, then sessions.
 static ARENAS: Global<Vec<Arena>> = Global::new(Vec::new());
-/// Arena of the running job, or `NO_ARENA` while a kernel task runs.
-static CURRENT: AtomicUsize = AtomicUsize::new(NO_ARENA);
+/// Arena of the job running on each core, or `NO_ARENA` while a kernel task runs.
+static CURRENT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(NO_ARENA) }; MAX_CORES];
 pub const NO_ARENA: usize = usize::MAX;
 
 struct Allocator;
@@ -79,7 +79,8 @@ fn take(heap: &mut Heap, layout: Layout) -> *mut u8 {
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        match CURRENT.load(Ordering::Relaxed) {
+        // The arena and the allocation in one step: the task may move to another core.
+        cpu::without_irqs(|| match current() {
             NO_ARENA => KERNEL.with(|h| take(h, layout)),
             i => ARENAS.with(|a| {
                 let arena = &mut a[i];
@@ -87,7 +88,7 @@ unsafe impl GlobalAlloc for Allocator {
                 arena.peak = arena.peak.max(arena.heap.used());
                 p
             }),
-        }
+        })
     }
     /// A block goes back to the heap it came from, whichever task frees it: a
     /// kernel call can free memory of the job or shell that made the call.
@@ -112,8 +113,13 @@ unsafe impl GlobalAlloc for Allocator {
     }
 }
 
+/// The arena of this core. Call with interrupts off.
+fn current() -> usize {
+    CURRENT[cpu::core()].load(Ordering::Relaxed)
+}
+
 pub fn set_current(arena: usize) {
-    CURRENT.store(arena, Ordering::Relaxed);
+    cpu::without_irqs(|| CURRENT[cpu::core()].store(arena, Ordering::Relaxed));
 }
 
 /// Take over the PC's free memory, however much it has and however it is split.
@@ -210,10 +216,10 @@ pub fn close_arena(i: usize) {
 
 /// Bytes still free in the running job's arena, 0 for kernel tasks.
 pub fn current_free() -> usize {
-    match CURRENT.load(Ordering::Relaxed) {
+    cpu::without_irqs(|| match current() {
         NO_ARENA => 0,
         i => ARENAS.with(|a| a[i].heap.free()),
-    }
+    })
 }
 
 pub fn arena_peak(i: usize) -> usize {

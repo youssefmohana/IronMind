@@ -44,6 +44,8 @@ struct Shared {
     agents_done: Option<Text>,
 }
 
+/// Held while a model is started.
+static STARTING: Global<()> = Global::new(());
 static CHAT: Global<Shared> = Global::new(Shared {
     view: Chat::EMPTY,
     path: Text::EMPTY,
@@ -70,7 +72,7 @@ pub fn start(path: &str) -> Result<(u32, usize), &'static str> {
     // Room for every agent's conversation: memory grows with the context alone.
     let mem = llm::memory_needed(&mut storage::File::open(path)?, CONTEXT * AGENTS)?;
     // Nothing may come between the check and the new job.
-    let id = cpu::without_irqs(|| {
+    let id = STARTING.with(|()| {
         if active() {
             return Err(loaded);
         }

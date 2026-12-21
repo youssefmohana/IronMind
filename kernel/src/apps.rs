@@ -13,6 +13,8 @@ pub const FOLDER: &str = "/apps";
 /// Apps waiting to start or running: (job, command line).
 /// One per job that may run at once. Sized at boot, see `init`.
 static LINES: Global<Vec<(u32, Text)>> = Global::new(Vec::new());
+/// Held while an app is started.
+static STARTING: Global<()> = Global::new(());
 
 pub fn init(jobs: usize) {
     let lines = alloc::vec![(0, Text::EMPTY); jobs];
@@ -29,7 +31,7 @@ pub fn start(line: &str, mem: usize) -> Result<u32, &'static str> {
         return Err("the command line is too long or has special characters");
     }
     // Nothing may come between finding a free slot and filling it.
-    cpu::without_irqs(|| {
+    STARTING.with(|()| {
         let free = LINES.with(|l| l.iter().position(|(job, _)| *job == 0 || !sched::is_active(*job)));
         let slot = free.ok_or("too many apps are running")?;
         let id = sched::submit(jobs::Kind::App, Priority::Normal, mem)?;

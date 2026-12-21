@@ -1,14 +1,15 @@
 //! The other processor cores.
 //!
-//! The kernel and all tasks run on the first core. The others are helpers: they
-//! sleep until a task has math to share, work through parts of it, and sleep
-//! again. They never allocate, take kernel locks or switch tasks.
+//! Every core runs tasks, see `sched`. What a helper core does when it has no
+//! task is its idle task: it helps with math that a task shares, and sleeps when
+//! there is none. A part of the math is never interrupted, so the task that
+//! shares it never waits long for a helper that got a task of its own.
 
-use crate::{cpu, interrupts, sched};
+use crate::{cpu, interrupts, sched, user};
 use alloc::alloc::{alloc, Layout};
 use core::arch::{asm, global_asm};
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned, MemoryType};
 
 const MAX_HELPERS: usize = 31;
@@ -23,6 +24,8 @@ static HELPERS: AtomicU32 = AtomicU32::new(0);
 /// Helpers that started in time, once start-up is over.
 static STARTED: AtomicU32 = AtomicU32::new(0);
 static STACKS: AtomicUsize = AtomicUsize::new(0);
+/// The scheduler is ready: helpers may start their timers and run tasks.
+static JOIN: AtomicBool = AtomicBool::new(false);
 
 // A helper arrives here in 64-bit mode, without a stack.
 global_asm!(
@@ -39,6 +42,7 @@ rustos_helper_entry:
     jmp 2b
 3:
     inc eax
+    mov ecx, eax
     imul rax, rax, {stack}
     add rax, qword ptr [rip + {stacks}]
     lea rsp, [rax - 32]
@@ -219,10 +223,23 @@ pub fn abandon(task: usize) {
     }
 }
 
-/// Runs on every helper, with interrupts off except while asleep.
-extern "win64" fn helper() -> ! {
+/// Let the helpers run tasks. Call once the scheduler and user mode are set up.
+pub fn join() {
+    JOIN.store(true, SeqCst);
+}
+
+/// Runs on every helper; `core` counts from 1. Becomes the core's idle task.
+/// Interrupts are off, except for moments in which the timer may switch to a task.
+extern "win64" fn helper(core: u32) -> ! {
+    let core = core as usize;
+    cpu::set_core(core);
     cpu::init_fp();
-    interrupts::init_helper();
+    interrupts::init_helper(core);
+    while !JOIN.load(SeqCst) {
+        spin_loop();
+    }
+    user::init_core(core);
+    interrupts::start_core_timer(core);
     let mut done = 0;
     let mut idle_since = cpu::tsc();
     loop {
@@ -247,6 +264,9 @@ extern "win64" fn helper() -> ! {
             ASLEEP.fetch_sub(1, SeqCst);
             idle_since = cpu::tsc();
         } else {
+            // A tick that came meanwhile may switch to a task here: `sti` lets
+            // interrupts in only after the next instruction.
+            unsafe { asm!("sti", "nop", "cli", options(nostack)) };
             spin_loop();
         }
     }

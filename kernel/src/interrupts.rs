@@ -1,15 +1,20 @@
 //! Interrupt table and timer.
 
-use crate::cpu::{self, inb, outb, rdmsr, wrmsr, Global};
+use crate::cpu::{self, inb, outb, rdmsr, wrmsr, Global, MAX_CORES};
 use crate::{desktop, input, sched, user};
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub const TICKS_PER_SECOND: u32 = 100;
+const NMI: u64 = 2;
 const TIMER: u64 = 32;
 const YIELD: u64 = 33;
 const SPURIOUS: u64 = 34;
-const UNEXPECTED: usize = 37;
+/// From another core: pick a task again.
+const RESCHEDULE: u64 = 37;
+/// From another core: page tables changed.
+const FLUSH: u64 = 38;
+const UNEXPECTED: usize = 39;
 
 /// Registers saved on a task's stack when it is interrupted.
 #[repr(C)]
@@ -42,7 +47,7 @@ interrupt_stubs:
     push \n
     jmp interrupt_common
 .endm
-.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37
+.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39
     STUB \n
 .endr
 
@@ -67,6 +72,11 @@ interrupt_common:
     sub rsp, 32
     call {handler}
     mov rsp, rax
+    # Only now is the task that was interrupted off this core's stack, so only
+    # now may another core run it. The frame is 16-byte aligned.
+    sub rsp, 32
+    call {switched}
+    add rsp, 32
     pop r15
     pop r14
     pop r13
@@ -86,6 +96,7 @@ interrupt_common:
     iretq
 "#,
     handler = sym interrupt,
+    switched = sym sched::switched,
 );
 
 extern "C" {
@@ -96,13 +107,25 @@ extern "win64" fn interrupt(frame: &mut Frame) -> usize {
     match frame.vector {
         TIMER => {
             apic_write(0xB0, 0);
-            input::poll();
-            if desktop::due() {
-                sched::wake(sched::DESKTOP);
+            if cpu::core() == 0 {
+                input::poll();
+                if desktop::due() {
+                    sched::wake(sched::DESKTOP);
+                }
             }
             sched::switch(frame, true)
         }
         YIELD => sched::switch(frame, false),
+        RESCHEDULE => {
+            apic_write(0xB0, 0);
+            sched::switch(frame, false)
+        }
+        FLUSH => {
+            apic_write(0xB0, 0);
+            serve_flush();
+            frame as *mut Frame as usize
+        }
+        NMI if HALTING.load(Ordering::Relaxed) => cpu::halt(),
         SPURIOUS => frame as *mut Frame as usize,
         user::GATE if frame.cs & 3 == 3 => crate::windows::call(frame),
         v if v < 32 => exception(frame),
@@ -180,8 +203,8 @@ fn load_table() {
     unsafe { asm!("lidt [{}]", in(reg) &ptr) };
 }
 
-/// Let one of the other cores receive wake-ups.
-pub fn init_helper() {
+/// Let one of the other cores receive messages, with its timer still off.
+pub fn init_helper(core: usize) {
     load_table();
     let mode = (X2APIC.load(Ordering::Relaxed) as u64) << 10 | 1 << 11;
     unsafe { wrmsr(0x1B, rdmsr(0x1B) | mode) };
@@ -190,24 +213,118 @@ pub fn init_helper() {
     for line in [0x320, 0x350, 0x360] {
         apic_write(line, 1 << 16); // no timer or outside interrupts
     }
+    APIC_IDS[core].store(apic_id(), Ordering::Relaxed);
+}
+
+/// Start this core's timer, at the rate measured on the first core. From now
+/// on it switches tasks and must answer page table flushes.
+pub fn start_core_timer(core: usize) {
+    apic_write(0x3E0, 3); // divide by 16
+    apic_write(0x320, 1 << 17 | TIMER as u32); // periodic
+    apic_write(0x380, TIMER_COUNT.load(Ordering::Relaxed));
+    ONLINE[core].store(true, Ordering::SeqCst);
 }
 
 /// Send a message to other cores. `command` includes who receives it.
 pub fn send(command: u32) {
-    // In the older mode, the previous message must have left.
+    cpu::without_irqs(|| {
+        wait_sent();
+        apic_write(0x300, command);
+    })
+}
+
+/// In the older mode, the previous message must have left.
+fn wait_sent() {
     while !X2APIC.load(Ordering::Relaxed) && apic_read(0x300) >> 12 & 1 == 1 {
         core::hint::spin_loop();
     }
-    apic_write(0x300, command);
+}
+
+/// Send a message to one core. `command` holds the vector and the kind.
+fn send_to(core: usize, command: u32) {
+    let id = APIC_IDS[core].load(Ordering::Relaxed);
+    cpu::without_irqs(|| {
+        wait_sent();
+        if X2APIC.load(Ordering::Relaxed) {
+            unsafe { wrmsr(0x830, (id as u64) << 32 | command as u64) };
+        } else {
+            apic_write(0x310, id << 24);
+            apic_write(0x300, command);
+        }
+    })
+}
+
+/// Make `core` pick its task again soon, as if its timer ticked.
+pub fn kick(core: usize) {
+    if ONLINE[core].load(Ordering::Relaxed) {
+        send_to(core, 0x4000 | RESCHEDULE as u32);
+    }
 }
 
 /// Wake all other cores. Their interrupt does nothing else.
 pub fn wake_others() {
-    cpu::without_irqs(|| send(0xC4000 | UNEXPECTED as u32));
+    send(0xC4000 | UNEXPECTED as u32);
+}
+
+static HALTING: AtomicBool = AtomicBool::new(false);
+
+/// Stop all other cores for good, before a final message.
+pub fn stop_others() {
+    HALTING.store(true, Ordering::SeqCst);
+    let me = cpu::core();
+    for c in (0..MAX_CORES).filter(|&c| c != me && ONLINE[c].load(Ordering::SeqCst)) {
+        send_to(c, 0x4400); // a non-maskable interrupt
+    }
+}
+
+/// Cores whose timers run: they run tasks and answer flushes.
+static ONLINE: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+static FLUSHES: AtomicU64 = AtomicU64::new(0);
+/// The last flush each core has done.
+static FLUSHED: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
+
+/// After page tables changed, and this core forgot its old translations: make
+/// every other core forget them too, and wait until they did. Call with
+/// interrupts off and no kernel lock held.
+pub fn flush_others() {
+    let me = cpu::core();
+    let flush = FLUSHES.fetch_add(1, Ordering::SeqCst) + 1;
+    FLUSHED[me].fetch_max(flush, Ordering::SeqCst);
+    let online = |c: usize| c != me && ONLINE[c].load(Ordering::SeqCst);
+    if !(0..MAX_CORES).any(online) {
+        return;
+    }
+    send(0xC4000 | FLUSH as u32);
+    for c in (0..MAX_CORES).filter(|&c| online(c)) {
+        // Another core may wait for this one in the same way.
+        while FLUSHED[c].load(Ordering::SeqCst) < flush {
+            serve_flush();
+            core::hint::spin_loop();
+        }
+    }
+}
+
+fn serve_flush() {
+    let me = cpu::core();
+    let flush = FLUSHES.load(Ordering::SeqCst);
+    if FLUSHED[me].load(Ordering::SeqCst) < flush {
+        cpu::flush_tlb();
+        FLUSHED[me].fetch_max(flush, Ordering::SeqCst);
+    }
 }
 
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static APIC_BASE: AtomicUsize = AtomicUsize::new(0);
+static APIC_IDS: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
+static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
+
+fn apic_id() -> u32 {
+    if X2APIC.load(Ordering::Relaxed) {
+        unsafe { rdmsr(0x802) as u32 }
+    } else {
+        apic_read(0x20) >> 24
+    }
+}
 
 fn apic_write(reg: u32, v: u32) {
     unsafe {
@@ -258,6 +375,7 @@ fn start_timer() {
     let ticks = u32::MAX - apic_read(0x390);
     cpu::set_clock((cpu::tsc() - start) / MS);
 
-    apic_write(0x320, 1 << 17 | TIMER as u32); // periodic
-    apic_write(0x380, (ticks as u64 * 1000 / MS / TICKS_PER_SECOND as u64).max(1) as u32);
+    APIC_IDS[0].store(apic_id(), Ordering::Relaxed);
+    TIMER_COUNT.store((ticks as u64 * 1000 / MS / TICKS_PER_SECOND as u64).max(1) as u32, Ordering::Relaxed);
+    start_core_timer(0);
 }

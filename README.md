@@ -136,7 +136,7 @@ IronMind is a single-address-space kernel with one deliberate exception: native 
 
 ### Tasks and jobs
 
-One core runs every task; the others are helpers that join in on matrix math and never switch tasks. Kernel tasks always run first. Jobs and shell sessions take turns in slices, by priority. A job enters only when its whole budget fits in free memory, so a running job never waits for memory.
+Every core runs tasks from one shared table; a core picks the next ready task that no other core is running. A core with no task joins in on matrix math that a task shares. Kernel tasks always run first. Jobs and shell sessions take turns in slices, by priority. A job enters only when its whole budget fits in free memory, so a running job never waits for memory.
 
 <p align="center"><img src="diagrams/jobs.svg" alt="An AI job: queued, running when its budget fits, then done, failed or stopped, and its memory comes back in one step" width="900"></p>
 
@@ -389,7 +389,7 @@ Each step needs the one before:
 - [ ] **More Windows:** done: thread-local storage (TLS directory, callbacks, `TlsAlloc`), heap, virtual memory and file functions. Left: the C runtime functions that programs built with MSVC and MinGW import.
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
 - [ ] **Packages:** install, update and remove programs, like `pacman`.
-- [ ] **Tasks on all processor cores.**
+- [x] **Tasks on all processor cores:** jobs, shell sessions and user-mode programs run on every core, each core with its own timer, TSS and idle task, and spinlocks in place of turning interrupts off. Measured in QEMU (TCG, 4 cores): two `run spin` jobs each get 1.00 of a core, from the CPU column of `ps` against `uptime` over 6 seconds (with 1 core: 0.31 each, the desktop takes the rest). The math helpers now work only on cores that have no task.
 - [ ] **Real PCs:** USB, partitions, HD Audio, and an installer.
 - [ ] **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
 - [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
