@@ -34,6 +34,14 @@ rustos_llm_one:   .fill 8, 4, 0x3f800000
 rustos_llm_bias:  .fill 8, 4, 127
 rustos_llm_nib:    .fill 32, 1, 0x0f
 rustos_llm_three:  .fill 32, 1, 0x03
+rustos_llm_x20:    .fill 32, 1, 0x20
+rustos_llm_x30:    .fill 32, 1, 0x30
+rustos_llm_up:     .long 4, 4, 4, 4, 2, 2, 2, 2
+rustos_llm_down:   .long 0, 0, 0, 0, 2, 2, 2, 2
+rustos_llm_lo16:   .fill 16, 1, 0
+                   .fill 16, 1, 2
+rustos_llm_hi16:   .fill 16, 1, 1
+                   .fill 16, 1, 3
 rustos_llm_x10:    .fill 32, 1, 0x10
 rustos_llm_bits:   .quad 0x8040201008040201, 0x8040201008040201, 0x8040201008040201, 0x8040201008040201
 rustos_llm_spread: .fill 8, 1, 0
@@ -316,6 +324,114 @@ rustos_llm_max:
     vpmaddwd ymm\to, ymm\to, ymmword ptr [rip + rustos_llm_ones16]
 .endm
 
+# Register \to = Q6_K's products of a pair of blocks and x, as 8 sums: the first
+# 4 for block A, the others for B. Values are 4 bits at r8 laid out as for
+# LLM_PAIR, and 2 more at r9, 16 bytes per pair: byte j holds the top bits of
+# value j of A, of B, value 16 + j of A, of B. Each sum is scale * (q - 32) * x,
+# with the scale of each 16 values from the 4 bytes at r13 (A low, A high,
+# B low, B high). Uses ymm1, ymm2 and ymm5. The target may be ymm2.
+.macro LLM_PAIR6 to, k
+    vbroadcasti128 ymm5, xmmword ptr [r9 + 16 * \k]
+    vpsllvd ymm1, ymm5, ymmword ptr [rip + rustos_llm_up]
+    vpsrlvd ymm5, ymm5, ymmword ptr [rip + rustos_llm_down]
+    vpand ymm1, ymm1, ymmword ptr [rip + rustos_llm_x30]
+    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_x30]
+    vmovdqu ymm2, ymmword ptr [r8 + 32 * \k]
+    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_nib]
+    vpor ymm1, ymm1, ymm2
+    vmovdqu ymm2, ymmword ptr [r8 + 32 * \k]
+    vpsrlw ymm2, ymm2, 4
+    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_nib]
+    vpor ymm2, ymm2, ymm5
+    # q * x - 32 * x, in pairs of values: at most 63 * 127 * 2 + 32 * 128 * 2.
+    vpmaddubsw ymm1, ymm1, ymmword ptr [rax + 64 * \k]
+    vpmaddubsw ymm2, ymm2, ymmword ptr [rax + 64 * \k + 32]
+    vmovdqu ymm5, ymmword ptr [rip + rustos_llm_x20]
+    vpmaddubsw ymm5, ymm5, ymmword ptr [rax + 64 * \k]
+    vpsubw ymm1, ymm1, ymm5
+    vmovdqu ymm5, ymmword ptr [rip + rustos_llm_x20]
+    vpmaddubsw ymm5, ymm5, ymmword ptr [rax + 64 * \k + 32]
+    vpsubw ymm2, ymm2, ymm5
+    # Each lane's scale in every word: the byte twice, shifted down with its sign.
+    vpbroadcastd ymm5, dword ptr [r13 + 4 * \k]
+    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_lo16]
+    vpsraw ymm5, ymm5, 8
+    vpmaddwd ymm1, ymm1, ymm5
+    vpbroadcastd ymm5, dword ptr [r13 + 4 * \k]
+    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_hi16]
+    vpsraw ymm5, ymm5, 8
+    vpmaddwd ymm2, ymm2, ymm5
+    vpaddd ymm\to, ymm1, ymm2
+.endm
+
+# rcx: pointer to MatVec6. Blocks per row: a multiple of 8, so each 8 blocks are
+# one Q6_K group of 256 with one factor.
+.globl rustos_llm_matvec6
+rustos_llm_matvec6:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rcx
+    mov r8, [rdi]
+    mov r9, [rdi + 8]
+    mov r13, [rdi + 16]
+    mov rdx, [rdi + 24]
+    mov r12, [rdi + 40]
+    mov r10, [rdi + 48]
+    mov r11, [rdi + 56]
+    mov rcx, [rdi + 64]
+2:
+    test rcx, rcx
+    jz 9f
+    vxorps xmm0, xmm0, xmm0
+    xor ebx, ebx
+    mov rax, [rdi + 32]
+3:
+    # Eight blocks at a time, their sums in the order 0 2 4 6 1 3 5 7.
+    cmp rbx, r11
+    jae 8f
+    LLM_PAIR6 3, 0
+    LLM_PAIR6 4, 1
+    vphaddd ymm3, ymm3, ymm4
+    LLM_PAIR6 4, 2
+    LLM_PAIR6 2, 3
+    vphaddd ymm4, ymm4, ymm2
+    vphaddd ymm3, ymm3, ymm4
+    vcvtdq2ps ymm3, ymm3
+    vbroadcastss ymm4, dword ptr [rdx]
+    vmulps ymm3, ymm3, ymm4
+    vfmadd231ps ymm0, ymm3, ymmword ptr [r12 + rbx * 4]
+    add r8, 128
+    add r9, 64
+    add r13, 16
+    add rdx, 4
+    add rax, 256
+    add rbx, 8
+    jmp 3b
+8:
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss dword ptr [r10], xmm0
+    add r10, 4
+    dec rcx
+    jmp 2b
+9:
+    vzeroupper
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
 # As LLM_PAIR, for 2-bit values: 16 bytes per pair, byte j holding value j of
 # A, of B, value 16 + j of A, of B, two bits each from the lowest.
 .macro LLM_PAIR2 to, k
@@ -353,6 +469,7 @@ rustos_llm_max:
     mov r10, [rdi + 56]
     mov r11, [rdi + 64]
     mov rcx, [rdi + 72]
+    mov rsi, [rdi + 96]
     mov r15, r11
     and r15, -8
 2:
@@ -387,12 +504,22 @@ rustos_llm_max:
     vmulps ymm3, ymm3, ymm4
     jmp 6f
 4:
-    # factor * sum - offset * sum of x
+    # factor * sum - offset * sum of x, from Q4_K's levels and mins (bytes, in
+    # slot order) times the factors d and dmin these 8 blocks share at rsi.
     vcvtdq2ps ymm3, ymm3
-    vmulps ymm3, ymm3, ymmword ptr [rdx + rbx * 4]
+    vpmovzxbd ymm1, qword ptr [rdx + rbx]
+    vcvtdq2ps ymm1, ymm1
+    vbroadcastss ymm2, dword ptr [rsi]
+    vmulps ymm1, ymm1, ymm2
+    vmulps ymm3, ymm3, ymm1
     vcvtdq2ps ymm4, ymm4
-    vmulps ymm4, ymm4, ymmword ptr [r14 + rbx * 4]
+    vpmovzxbd ymm1, qword ptr [r14 + rbx]
+    vcvtdq2ps ymm1, ymm1
+    vbroadcastss ymm2, dword ptr [rsi + 4]
+    vmulps ymm1, ymm1, ymm2
+    vmulps ymm4, ymm4, ymm1
     vsubps ymm3, ymm3, ymm4
+    add rsi, 8
 6:
     vfmadd231ps ymm0, ymm3, ymmword ptr [r12 + rbx * 4]
     add r8, \eight
@@ -421,11 +548,8 @@ rustos_llm_max:
     vmulps xmm3, xmm3, xmm4
     jmp 10f
 7:
-    vcvtdq2ps xmm3, xmm3
-    vmulps xmm3, xmm3, xmmword ptr [rdx + rbx * 4]
-    vcvtdq2ps xmm4, xmm4
-    vmulps xmm4, xmm4, xmmword ptr [r14 + rbx * 4]
-    vsubps xmm3, xmm3, xmm4
+    # Q4_K has whole groups of 8 blocks, which the caller checked.
+    ud2
 10:
     # The upper half of ymm3 is 0 here.
     vmulps xmm3, xmm3, xmmword ptr [r12 + rbx * 4]
@@ -444,8 +568,8 @@ rustos_llm_max:
     add r10, 4
     test r14, r14
     jz 14f
-    lea rdx, [rdx + r11 * 4]
-    lea r14, [r14 + r11 * 4]
+    add rdx, r11
+    add r14, r11
     jmp 11f
 14:
     lea rdx, [rdx + r11 * 2]
@@ -686,10 +810,10 @@ struct MatVec4 {
     nibbles: *const u8,
     /// Null for 4-bit weights.
     high: *const u32,
-    /// Half floats if there are no offsets, else floats.
+    /// Half floats if there are no offsets, else Q4_K's levels (bytes).
     factors: *const u8,
-    /// Null if the weights are factor * (q * times[0] - times[1]).
-    offsets: *const f32,
+    /// Q4_K's mins (bytes), or null if the weights are factor * (q * times[0] - times[1]).
+    offsets: *const u8,
     x: *const i8,
     x_scales: *const f32,
     x_sums: *const i32,
@@ -699,6 +823,22 @@ struct MatVec4 {
     times: [i32; 2],
     /// Nonzero: add to `out` instead of writing it.
     add: u64,
+    /// With offsets: d and dmin per 8 blocks.
+    supers: *const f32,
+}
+
+/// Arguments of `rustos_llm_matvec6`, for `Six` weights.
+#[repr(C)]
+struct MatVec6 {
+    nibbles: *const u8,
+    high: *const u8,
+    scales: *const i8,
+    factors: *const f32,
+    x: *const i8,
+    x_scales: *const f32,
+    out: *mut f32,
+    blocks: usize,
+    rows: usize,
 }
 
 /// `count` rows of `n` values, one after another, and a vector to use with them.
@@ -724,6 +864,7 @@ extern "win64" {
     fn rustos_llm_mix(rows: *const Rows);
     fn rustos_llm_matvec4(args: *const MatVec4);
     fn rustos_llm_matvec2(args: *const MatVec4);
+    fn rustos_llm_matvec6(args: *const MatVec6);
     fn rustos_llm_pair(data: *const i8, blocks: usize, paired: *mut i8, sums: *mut i32);
     fn rustos_llm_shifted_exp(x: *mut f32, n: usize, shift_factor: *const f32, sum: *mut f32);
     fn rustos_llm_silu(x: *mut f32, n: usize);
@@ -871,13 +1012,15 @@ pub struct Packed {
     /// With `low`: the top 2 bits of each weight, for a first guess from a quarter
     /// of the bytes, laid out as `LLM_PAIR2` reads them. Empty until `add_quarters`.
     pub quarters: Vec<u8>,
-    /// Per block, in `slot` order, if there are offsets; else empty, see `halves`.
-    pub factors: Vec<f32>,
-    /// Per block like `factors`, if there are no offsets: the factor as a half float,
-    /// as the file keeps it, so every token reads 2 bytes per block instead of 4.
+    /// Per block, in `slot` order, if there are no offsets (Q4_K has them): the
+    /// factor as a half float, as the file keeps it, 2 bytes instead of 4.
     pub halves: Vec<u16>,
-    /// Per block like `factors`, or empty.
-    pub offsets: Vec<f32>,
+    /// Q4_K, per block like `halves`, else empty: factor = d * level and
+    /// offset = dmin * min, with levels and mins of 6 bits as the file keeps them.
+    pub levels: Vec<u8>,
+    pub mins: Vec<u8>,
+    /// Q4_K: d and dmin per 8 blocks (256 weights), else empty.
+    pub supers: Vec<f32>,
     pub times: [i32; 2],
 }
 
@@ -907,9 +1050,18 @@ impl Packed {
     /// The factor of the block at `s`, in `slot` order.
     fn factor(&self, s: usize) -> f32 {
         match self.halves.is_empty() {
-            true => self.factors[s],
+            true => self.supers[s / 8 * 2] * self.levels[s] as f32,
             false => crate::gguf::half(&self.halves[s].to_le_bytes()),
         }
+    }
+
+    /// The offset of the block at `s`, for Q4_K.
+    fn offset(&self, s: usize) -> f32 {
+        self.supers[s / 8 * 2 + 1] * self.mins[s] as f32
+    }
+
+    fn has_offsets(&self) -> bool {
+        !self.mins.is_empty()
     }
 
     /// The weight divided by its factor, if there is no offset.
@@ -920,16 +1072,16 @@ impl Packed {
 
     /// Weight `i` of block `b`, where the block's factor and offset are at `s`.
     fn weight(&self, b: usize, i: usize, s: usize) -> f32 {
-        match self.offsets.is_empty() {
-            true => self.level(b, i) as f32 * self.factor(s),
-            false => self.value(b, i) as f32 * self.factor(s) - self.offsets[s],
+        match self.has_offsets() {
+            false => self.level(b, i) as f32 * self.factor(s),
+            true => self.value(b, i) as f32 * self.factor(s) - self.offset(s),
         }
     }
 
     /// Turns factors and offsets in block order, and fifth bits one word per block,
     /// into the order the assembly reads.
     pub fn arrange(&mut self, blocks: usize) {
-        for list in [&mut self.factors, &mut self.offsets] {
+        for list in [&mut self.levels, &mut self.mins] {
             for row in list.chunks_exact_mut(blocks) {
                 row.chunks_mut(8).for_each(reorder);
             }
@@ -942,6 +1094,35 @@ impl Packed {
             pair[0] = a & 0xFFFF | b << 16;
             pair[1] = a >> 16 | b & 0xFFFF_0000;
         }
+    }
+}
+
+/// Q6_K weights, kept exactly: weight = factor * scale * (q - 32), with q of 6
+/// bits, a scale per 16 weights and a factor per 256 (8 blocks).
+#[derive(Default)]
+pub struct Six {
+    /// The low 4 bits of q, laid out like `Packed::nibbles`.
+    pub nibbles: Vec<u8>,
+    /// The top 2 bits of q, 16 bytes per pair of blocks A, B: byte j holds those of
+    /// value j of A, of B, then of value 16 + j of A, of B, from the lowest bits.
+    pub high: Vec<u8>,
+    /// Per 16 weights, in order.
+    pub scales: Vec<i8>,
+    /// Per 256 weights.
+    pub factors: Vec<f32>,
+}
+
+impl Six {
+    /// q - 32 and the scale of value `i` of block `b`, counting blocks over all rows.
+    fn value(&self, b: usize, i: usize) -> (i32, i32) {
+        let top = self.high[b / 2 * 16 + i % 16] >> (b % 2 * 2 + i / 16 * 4) & 3;
+        let q = nibble(&self.nibbles, b, i) | (top as i32) << 4;
+        (q - 32, self.scales[b * 2 + i / 16] as i32)
+    }
+
+    fn weight(&self, b: usize, i: usize) -> f32 {
+        let (q, scale) = self.value(b, i);
+        self.factors[b / 8] * (scale as f32 * q as f32)
     }
 }
 
@@ -964,6 +1145,8 @@ pub struct Matrix {
     pub scales: Vec<f32>,
     /// If set, the weights are here instead, and `data` and `scales` are empty.
     pub packed: Option<Packed>,
+    /// The same for Q6_K weights.
+    pub six: Option<Six>,
 }
 
 impl Matrix {
@@ -987,6 +1170,9 @@ impl Matrix {
     pub fn apply_many(&self, xs: &[Quantized], out: &mut [f32]) {
         if let Some(p) = &self.packed {
             return self.apply_packed(p, xs, out);
+        }
+        if let Some(six) = &self.six {
+            return self.apply_six(six, xs, out);
         }
         let blocks = self.cols / BLOCK;
         assert!(out.len() == self.rows * xs.len() && xs.iter().all(|x| x.scales.len() >= blocks));
@@ -1089,13 +1275,13 @@ impl Matrix {
         let per_row = nibbles.len() / self.rows;
         assert!(per_row * self.rows == nibbles.len() && (per_row == cols / 2 || per_row == cols / 4));
         let factors = self.rows * blocks;
-        assert!(match p.offsets.is_empty() {
-            true => p.halves.len() == factors && p.factors.is_empty(),
-            false => p.factors.len() == factors && p.halves.is_empty(),
+        assert!(match p.has_offsets() {
+            false => p.halves.len() == factors && p.levels.is_empty() && p.supers.is_empty(),
+            // Groups of 8 blocks share d and dmin; the assembly has no path for 4.
+            true => p.levels.len() == factors && p.mins.len() == factors && p.supers.len() == factors / 4 && blocks % 8 == 0 && p.halves.is_empty(),
         });
-        assert!([p.high.len(), p.offsets.len()].iter().all(|&n| n == 0 || n == self.rows * blocks));
+        assert!(p.high.is_empty() || p.high.len() == self.rows * blocks);
         let at = row * blocks;
-        let or_null = |v: &[f32]| if v.is_empty() { core::ptr::null() } else { v[at..].as_ptr() };
         MatVec4 {
             nibbles: nibbles[row * per_row..].as_ptr(),
             // Fifth bits belong to `nibbles` only.
@@ -1104,11 +1290,11 @@ impl Matrix {
             } else {
                 p.high[at..].as_ptr()
             },
-            factors: match p.offsets.is_empty() {
-                true => p.halves[at..].as_ptr().cast(),
-                false => p.factors[at..].as_ptr().cast(),
+            factors: match p.has_offsets() {
+                false => p.halves[at..].as_ptr().cast(),
+                true => p.levels[at..].as_ptr(),
             },
-            offsets: or_null(&p.offsets),
+            offsets: if p.has_offsets() { p.mins[at..].as_ptr() } else { core::ptr::null() },
             x: x.paired.as_ptr(),
             x_scales: x.ordered.as_ptr(),
             x_sums: x.sums.as_ptr(),
@@ -1117,6 +1303,7 @@ impl Matrix {
             rows,
             times,
             add: add as u64,
+            supers: if p.has_offsets() { p.supers[at / 8 * 2..].as_ptr() } else { core::ptr::null() },
         }
     }
 
@@ -1152,14 +1339,58 @@ impl Matrix {
             for b in 0..blocks {
                 let (s, at, f) = (slot(b, blocks), r * blocks + b, r * blocks + slot(b, blocks));
                 let x8 = &x.data[b * BLOCK..][..BLOCK];
-                let part = match p.offsets.is_empty() {
-                    true => x8.iter().enumerate().map(|(i, &v)| p.level(at, i) * v as i32).sum::<i32>() as f32 * p.factor(f),
-                    false => {
+                let part = match p.has_offsets() {
+                    false => x8.iter().enumerate().map(|(i, &v)| p.level(at, i) * v as i32).sum::<i32>() as f32 * p.factor(f),
+                    true => {
                         let sum: i32 = x8.iter().enumerate().map(|(i, &v)| p.value(at, i) * v as i32).sum();
-                        sum as f32 * p.factor(f) - x.sums[s] as f32 * p.offsets[f]
+                        sum as f32 * p.factor(f) - x.sums[s] as f32 * p.offset(f)
                     }
                 };
                 *o += part * x.ordered[s];
+            }
+        }
+    }
+
+    fn apply_six(&self, six: &Six, xs: &[Quantized], out: &mut [f32]) {
+        let (blocks, cols) = (self.cols / BLOCK, self.cols);
+        assert!(blocks % 8 == 0 && out.len() == self.rows * xs.len() && xs.iter().all(|x| x.len == cols));
+        let n = self.rows * cols;
+        assert!(six.nibbles.len() == n / 2 && six.high.len() == n / 4 && six.scales.len() == n / 16 && six.factors.len() == n / 256);
+        if !avx2() {
+            return xs.iter().zip(out.chunks_exact_mut(self.rows)).for_each(|(x, out)| self.six_plain(six, x, out));
+        }
+        let out = Shared(out.as_mut_ptr());
+        let mut list = vec![(); self.rows];
+        // About 0.83 bytes per weight.
+        for_pieces(&mut list, SHARE.div_ceil(cols * 5 / 6), |first, piece| {
+            let at = first * cols;
+            for (j, x) in xs.iter().enumerate() {
+                let args = MatVec6 {
+                    nibbles: six.nibbles[at / 2..].as_ptr(),
+                    high: six.high[at / 4..].as_ptr(),
+                    scales: six.scales[at / 16..].as_ptr(),
+                    factors: six.factors[at / 256..].as_ptr(),
+                    x: x.paired.as_ptr(),
+                    x_scales: x.ordered.as_ptr(),
+                    out: out.at(j * self.rows + first),
+                    blocks,
+                    rows: piece.len(),
+                };
+                // SAFETY: all sizes were checked above, and pieces never share rows.
+                unsafe { rustos_llm_matvec6(&args) };
+            }
+        });
+    }
+
+    /// The same sums as the assembly, block by block.
+    fn six_plain(&self, six: &Six, x: &Quantized, out: &mut [f32]) {
+        let blocks = self.cols / BLOCK;
+        for (r, o) in out.iter_mut().enumerate() {
+            *o = 0.0;
+            for b in 0..blocks {
+                let x8 = &x.data[b * BLOCK..][..BLOCK];
+                let sum: i32 = (0..BLOCK).map(|i| six.value(r * blocks + b, i)).zip(x8).map(|((q, s), &v)| q * s * v as i32).sum();
+                *o += sum as f32 * six.factors[(r * blocks + b) / 8] * x.scales[b];
             }
         }
     }
@@ -1177,6 +1408,13 @@ impl Matrix {
     }
 
     pub fn row(&self, r: usize, out: &mut [f32]) {
+        if let Some(six) = &self.six {
+            let blocks = self.cols / BLOCK;
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = six.weight(r * blocks + i / BLOCK, i % BLOCK);
+            }
+            return;
+        }
         if let Some(p) = &self.packed {
             let blocks = self.cols / BLOCK;
             for (i, o) in out.iter_mut().enumerate() {
@@ -1356,7 +1594,7 @@ mod tests {
             let mut x = Quantized::new(cols);
             x.set(&random(cols, 3.0, 4));
             let data: Vec<i8> = random(rows * cols, 127.0, 2).iter().map(|v| *v as i8).collect();
-            let m = Matrix { rows, cols, data, scales: random(rows * blocks, 0.1, 3), packed: None };
+            let m = Matrix { rows, cols, data, scales: random(rows * blocks, 0.1, 3), packed: None, six: None };
             let (mut a, mut b) = (vec![0.0; rows], vec![0.0; rows]);
             m.apply_with(&x, &mut a, true);
             m.apply_with(&x, &mut b, false);
@@ -1398,26 +1636,60 @@ mod tests {
     }
 
     #[test]
+    fn six_bit_weights_match_plain_code() {
+        assert!(ai::simd::detect(), "this test needs AVX2");
+        let mut rng = Rng(23);
+        let mut bytes = |n: usize| -> Vec<u8> { (0..n).map(|_| (rng.uniform().to_bits() >> 7) as u8).collect() };
+        for blocks in [8, 16, 152] {
+            let (rows, cols) = (9, blocks * BLOCK);
+            let n = rows * cols;
+            let six = Six {
+                nibbles: bytes(n / 2),
+                high: bytes(n / 4),
+                scales: bytes(n / 16).into_iter().map(|b| b as i8).collect(),
+                factors: random(n / 256, 0.01, 60 + blocks as u64),
+            };
+            let m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: None, six: Some(six) };
+            let mut x = Quantized::new(cols);
+            x.set(&random(cols, 3.0, 70));
+            let (mut fast, mut slow) = (vec![0.0; rows], vec![0.0; rows]);
+            m.apply_many(core::slice::from_ref(&x), &mut fast);
+            m.six_plain(m.six.as_ref().unwrap(), &x, &mut slow);
+            close(&fast, &slow, 1e-4);
+            // Against the weights one by one.
+            let mut w = vec![0.0; cols];
+            for (r, got) in fast.iter().enumerate() {
+                m.row(r, &mut w);
+                let want: f64 = (0..cols).map(|i| w[i] as f64 * x.data[i] as f64 * x.scales[i / BLOCK] as f64).sum();
+                assert!((*got as f64 - want).abs() <= 1e-3 * (1.0 + want.abs()), "{blocks} blocks, row {r}: {got} {want}");
+            }
+        }
+    }
+
+    #[test]
     fn packed_weights_match_plain_code() {
         assert!(ai::simd::detect(), "this test needs AVX2");
         let mut rng = Rng(21);
         for (high, offsets, low, times) in [(false, false, false, [1, 8]), (true, false, false, [1, 16]), (false, true, false, [1, 0]), (false, false, true, [16, 128])] {
-            for blocks in [4, 8, 12, 28, 152] {
+            // Q4_K comes in groups of 8 blocks.
+            for blocks in [4, 8, 12, 28, 152].into_iter().filter(|b| !offsets || b % 8 == 0) {
                 let (rows, cols) = (9, blocks * BLOCK);
                 let n = rows * cols;
                 let mut p = Packed {
                     nibbles: (0..n / 2).map(|_| (rng.uniform().to_bits() >> 3) as u8).collect(),
                     high: if high { (0..n / BLOCK).map(|_| rng.uniform().to_bits().wrapping_mul(2654435761)).collect() } else { Vec::new() },
-                    factors: if offsets { random(n / BLOCK, 0.1, 30 + blocks as u64) } else { Vec::new() },
                     // Half floats from 2^-14 to below 2^-3, either sign.
                     halves: if offsets { Vec::new() } else { (0..n / BLOCK).map(|_| 0x0400 + (rng.uniform().to_bits() >> 9) as u16 % 0x2C00 | (rng.uniform().to_bits() & 0x8000) as u16).collect() },
-                    offsets: if offsets { random(n / BLOCK, 0.5, 40) } else { Vec::new() },
+                    // Levels and mins of 6 bits, d and dmin per 8 blocks.
+                    levels: if offsets { (0..n / BLOCK).map(|_| (rng.uniform().to_bits() >> 9) as u8 & 63).collect() } else { Vec::new() },
+                    mins: if offsets { (0..n / BLOCK).map(|_| (rng.uniform().to_bits() >> 9) as u8 & 63).collect() } else { Vec::new() },
+                    supers: if offsets { random(n / BLOCK / 4, 0.01, 40).iter().map(|v| v.abs()).collect() } else { Vec::new() },
                     low: if low { (0..n / 2).map(|_| (rng.uniform().to_bits() >> 5) as u8).collect() } else { Vec::new() },
                     quarters: Vec::new(),
                     times,
                 };
                 p.arrange(blocks);
-                let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: Some(p) };
+                let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: Some(p), six: None };
                 let (mut fast, mut slow) = (Quantized::new(cols), Quantized::new(cols));
                 let src = random(cols, 3.0, 50);
                 fast.set_with(&src, true);
@@ -1499,7 +1771,7 @@ mod tests {
         ai::simd::detect();
         let (rows, cols) = (200, 3 * BLOCK);
         let data: Vec<i8> = random(rows * cols, 127.0, 5).iter().map(|v| *v as i8).collect();
-        let m = Matrix { rows, cols, data, scales: random(rows * 3, 0.1, 6), packed: None };
+        let m = Matrix { rows, cols, data, scales: random(rows * 3, 0.1, 6), packed: None, six: None };
         let xs: Vec<Quantized> = (0..5)
             .map(|i| {
                 let mut x = Quantized::new(cols);
@@ -1521,7 +1793,7 @@ mod tests {
         ai::simd::detect();
         for (w, x) in [(127i8, 1.0f32), (-127, 1.0), (127, -1.0), (-127, -1.0)] {
             let n = 5 * BLOCK;
-            let m = Matrix { rows: 1, cols: n, data: vec![w; n], scales: vec![1.0; 5], packed: None };
+            let m = Matrix { rows: 1, cols: n, data: vec![w; n], scales: vec![1.0; 5], packed: None, six: None };
             let mut q = Quantized::new(n);
             q.set(&vec![x; n]);
             let mut out = [0.0];

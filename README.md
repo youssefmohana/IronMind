@@ -283,6 +283,13 @@ Linux gets the same gain when one process uses the engine's `ask_all`, as the mi
 <details>
 <summary><b>How IronMind got faster, round by round</b></summary>
 
+**Round 8: Q6_K and Q4_K as the file packs them, 10% faster again.** Each token now reads about 293 MB, down from 317:
+
+- **Q6_K, now exact.** Half the layers' down matrices used to be rounded to 8 bits plus a factor per 32, 9 bits a weight. They now keep the file's 6-bit values: the low 4 bits in the usual layout and the top 2 bits beside them, a scale per 16 weights and a factor per 256, 6.6 bits a weight. A new kernel works out `scale · (q − 32) · x` per 16 weights with integer instructions only, then applies the factor once per 256 weights. These weights are now exactly what the file says, so answers changed slightly, toward the model as published.
+- **Q4_K's factors from the file's bytes.** Each block of 32 kept its factor `d · level` and offset `dmin · min` as two 4-byte floats. It now keeps the 6-bit level and min as a byte each, with `d` and `dmin` once per 256 weights, and the kernel multiplies them as it reads: 4.75 bits a weight instead of 6. It's the same multiplication the loader did, so the answers came out bit for bit the same.
+
+Old and new builds alternating on this laptop, the same engine on Linux: 40 to 43 tokens/s before and 44 to 48 after, in the runs the laptop left alone. All 20 coding questions again gave byte-for-byte the same answers as with every vocabulary row exact.
+
 **Round 7: answers 15% faster, from fewer bytes per token.** Answers spend 94% of their time reading weights, and the engine already read them at 13 of the laptop's 16.4 GB/s. So this round reads fewer bytes, without changing a single weight: about 317 MB per token instead of 375.
 
 - **The vocabulary's first guess from 2 bits.** A third copy of the vocabulary keeps only the top 2 bits of each weight: 34 MB more memory. The guess `factor · (64 t − 96.5)` reads a quarter of the bytes. The 2,048 best guesses, up from 256, then get their exact score on every core. Over 161 tokens of answers, the guess ranked the 40 most likely tokens among its top 426, so 2,048 leaves a margin of nearly 5. A worst-case bound per row was tried as a proof and kept nearly every row, so this stays measured, not proven.
@@ -303,12 +310,12 @@ Linux gains from the last three as well, since it runs the same engine.
 
 **Bytes per token, the limit on both systems.** Every token reads the weights from memory, at 15 to 17 GB/s on this laptop. Round 5 cuts what it reads from 556 MB to about 375 MB, without changing a single weight:
 
-| Weights | In the file | Round 4 | Round 5 |
-|---|---|---|---|
-| q, k, output, gate, up, half of v | Q5_0, 5.5 bits | 9 bits | 6 bits, packed as in the file |
-| down, half the layers | Q4_K, 4.5 bits | 9 bits, rounded | 6 bits, now exact |
-| down, other half | Q6_K, 6.6 bits | 9 bits, rounded | 9 bits, rounded |
-| vocabulary, 151,936 × 896 | Q8_0, 8.5 bits | 9 bits, 153 MB | 5 bits for a guess, 85 MB, then 256 rows exact |
+| Weights | In the file | Round 4 | Round 5 | Rounds 7 and 8 |
+|---|---|---|---|---|
+| q, k, output, gate, up, half of v | Q5_0, 5.5 bits | 9 bits | 6 bits, packed as in the file | 5.5 bits, factors as half floats |
+| down, half the layers | Q4_K, 4.5 bits | 9 bits, rounded | 6 bits, now exact | 4.75 bits |
+| down, other half | Q6_K, 6.6 bits | 9 bits, rounded | 9 bits, rounded | 6.6 bits, now exact |
+| vocabulary, 151,936 × 896 | Q8_0, 8.5 bits | 9 bits, 153 MB | 5 bits for a guess, 85 MB, then 256 rows exact | 2.5 bits for a guess, 42 MB, then 2,048 rows exact |
 
 - **Packed weights.** A block of 32 weights is `factor × q − offset`, with q in 4 bits, plus a fifth bit for Q5_0. A row times a vector is `Σ x_scale · (factor · Σ q·x − offset · Σ x)`, and the sums Σx are worked out once per vector, not once per row. The assembly unpacks the 4-bit values with two AND instructions and multiplies them with `vpmaddubsw`, 64 values at a time.
 - **The vocabulary in halves.** Each 8-bit weight is exactly `16 h + l`, with h and l of 4 bits each, kept in two separate planes. The high halves alone estimate every token's score: `factor · (16 Σ h·x + 7.5 Σ x)`. That reads half the bytes, and its error is at most 7.5 × factor × Σ|x| per block. The 256 best guesses then get their exact score from both halves, and every other token scores −∞. Answers use the 20 most likely tokens. Over 20 coding questions, the guess always ranked the 40 most likely among its top 80, so 256 leaves a wide margin. The answers to all 20 came out byte for byte the same as with every row exact, about 16 KB of text. This is measured, not proven: if answers ever differ, the margin can be raised. Round 7 takes the same idea down to 2 bits.
