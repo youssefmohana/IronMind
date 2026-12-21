@@ -6,7 +6,7 @@
 //! the file. Others become 8-bit on the way in: exact for Q4_0, Q5_0 and Q8_0, a
 //! little less precise for Q6_K.
 
-use crate::ops::{slot, Matrix, Packed, BLOCK};
+use crate::ops::{slot, Matrix, Packed, Six, BLOCK};
 use ai::parallel::for_pieces_beside;
 use crate::tokenizer::Strings;
 use crate::Error;
@@ -168,13 +168,15 @@ pub fn memory_needed<S: Source>(src: &mut S, context: usize) -> Result<usize, Er
             let n = t.rows * t.cols;
             match t.format {
                 0 => n * 4,
-                // Values in 4 bits, factors as half floats (Q4_K: floats, and offsets),
-                // fifth bits for Q5_0, and for 8-bit weights the low halves and the top
-                // 2 bits that `Matrix::add_quarters` keeps.
+                // Values in 4 bits, factors as half floats (Q4_K: a level and a min
+                // per block, and two floats per 256), fifth bits for Q5_0, and for 8-bit
+                // weights the low halves and the top 2 bits that `Matrix::add_quarters` keeps.
                 f if packs(f, t.cols) => {
-                    let factors = if f == 12 { n / 4 } else { n / 16 };
+                    let factors = if f == 12 { n / 32 * 3 } else { n / 16 };
                     n / 2 + factors + [0, n / 8][(f == 6) as usize] + [0, n / 2 + n / 4][(f == 8) as usize] + 64
                 }
+                // Q6_K: 6-bit values, a scale per 16 and a factor per 256, see `Six`.
+                14 => n / 2 + n / 4 + n / 16 + n / 64 + 64,
                 _ => n / 8 * 9 + 64,
             }
         })
@@ -353,17 +355,20 @@ impl Tensor {
             return Err(SHORT);
         }
         let (n, format) = (rows * cols, self.format);
-        let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: None };
+        let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: None, six: None };
         // Not cleared first: converting fills every value, see `fill`.
-        if packs(format, cols) {
+        if format == 14 {
+            m.six = Some(Six { nibbles: room(true, n / 2), high: room(true, n / 4), scales: room(true, n / 16), factors: room(true, n / 256) });
+        } else if packs(format, cols) {
             m.packed = Some(Packed {
                 nibbles: room(true, n / 2),
                 high: room(format == 6, n / BLOCK),
                 low: room(format == 8, n / 2),
                 quarters: Vec::new(),
-                factors: room(format == 12, n / BLOCK),
                 halves: room(format != 12, n / BLOCK),
-                offsets: room(format == 12, n / BLOCK),
+                levels: room(format == 12, n / BLOCK),
+                mins: room(format == 12, n / BLOCK),
+                supers: room(format == 12, n / 128),
                 times: match format {
                     2 => [1, 8],
                     6 => [1, 16],
@@ -446,13 +451,20 @@ unsafe fn fill(m: &mut Matrix, n: usize) {
     unsafe {
         full(&mut m.data, n);
         full(&mut m.scales, n / BLOCK);
+        if let Some(six) = &mut m.six {
+            full(&mut six.nibbles, n / 2);
+            full(&mut six.high, n / 4);
+            full(&mut six.scales, n / 16);
+            full(&mut six.factors, n / 256);
+        }
         if let Some(p) = &mut m.packed {
             full(&mut p.nibbles, n / 2);
             full(&mut p.high, n / BLOCK);
             full(&mut p.low, n / 2);
-            full(&mut p.factors, n / BLOCK);
             full(&mut p.halves, n / BLOCK);
-            full(&mut p.offsets, n / BLOCK);
+            full(&mut p.levels, n / BLOCK);
+            full(&mut p.mins, n / BLOCK);
+            full(&mut p.supers, n / 128);
         }
     }
 }
@@ -466,9 +478,15 @@ struct Out {
     nibbles: *mut u8,
     high: *mut u32,
     low: *mut u8,
-    factors: *mut f32,
     halves: *mut u16,
-    offsets: *mut f32,
+    levels: *mut u8,
+    mins: *mut u8,
+    supers: *mut f32,
+    /// Q6_K's lists, see `Six`.
+    six_nibbles: *mut u8,
+    six_high: *mut u8,
+    six_scales: *mut i8,
+    six_factors: *mut f32,
 }
 
 // SAFETY: users write disjoint groups only.
@@ -481,18 +499,25 @@ impl Out {
         fn at<T>(v: &mut Vec<T>) -> *mut T {
             if v.capacity() == 0 { core::ptr::null_mut() } else { v.as_mut_ptr() }
         }
-        let mut none = Packed::default();
+        let (mut none, mut no_six) = (Packed::default(), Six::default());
+        let six = m.six.as_mut().unwrap_or(&mut no_six);
+        let (six_nibbles, six_high, six_scales, six_factors) = (at(&mut six.nibbles), at(&mut six.high), at(&mut six.scales), at(&mut six.factors));
         let p = m.packed.as_mut().unwrap_or(&mut none);
         Out {
+            six_nibbles,
+            six_high,
+            six_scales,
+            six_factors,
             row,
             data: at(&mut m.data),
             scales: at(&mut m.scales),
             nibbles: at(&mut p.nibbles),
             high: at(&mut p.high),
             low: at(&mut p.low),
-            factors: at(&mut p.factors),
             halves: at(&mut p.halves),
-            offsets: at(&mut p.offsets),
+            levels: at(&mut p.levels),
+            mins: at(&mut p.mins),
+            supers: at(&mut p.supers),
         }
     }
 
@@ -550,17 +575,17 @@ impl Out {
                     self.put(self.halves, g, u16::from_le_bytes([b[0], b[1]]));
                 }
                 12 => {
-                    let (mut f, mut o) = ([0.0; 8], [0.0; 8]);
-                    q4_k(b, part(self.nibbles, g, values / 2), &mut f, &mut o);
+                    let (mut levels, mut mins) = ([0; 8], [0; 8]);
+                    q4_k(b, part(self.nibbles, g, values / 2), &mut levels, &mut mins, part(self.supers, g, 2));
                     for i in 0..8 {
-                        self.put(self.factors, g * 8 + i, f[i]);
-                        self.put(self.offsets, g * 8 + i, o[i]);
+                        self.put(self.levels, g * 8 + i, levels[i]);
+                        self.put(self.mins, g * 8 + i, mins[i]);
                     }
                 }
                 2 => q4_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
                 6 => q5_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
                 8 => q8_0(b, part(self.data, g, values), part(self.scales, g, blocks)),
-                _ => q6_k(b, part(self.data, g, values), part(self.scales, g, blocks)),
+                _ => q6_k(b, part(self.six_nibbles, g, 128), part(self.six_high, g, 64), part(self.six_scales, g, 16), part(self.six_factors, g, 1)),
             }
         }
     }
@@ -630,8 +655,8 @@ fn q8_0_split(b: &[u8], nibbles: &mut [u8], low: &mut [u8]) {
 
 /// Eight groups of 32, each with its own 6-bit factor and offset. The file keeps
 /// groups 0 and 1 in the low and high halves of the same 32 bytes, and so on.
-fn q4_k(b: &[u8], nibbles: &mut [u8], factors: &mut [f32], offsets: &mut [f32]) {
-    let (factor, offset) = (half(b), half(&b[2..]));
+fn q4_k(b: &[u8], nibbles: &mut [u8], levels: &mut [u8; 8], mins: &mut [u8; 8], supers: &mut [f32]) {
+    (supers[0], supers[1]) = (half(b), half(&b[2..]));
     let (s, values) = b[4..].split_at(12);
     for g in 0..8 {
         let (f, o) = if g < 4 {
@@ -639,7 +664,7 @@ fn q4_k(b: &[u8], nibbles: &mut [u8], factors: &mut [f32], offsets: &mut [f32]) 
         } else {
             (s[g + 4] & 15 | (s[g - 4] >> 6) << 4, s[g + 4] >> 4 | (s[g] >> 6) << 4)
         };
-        (factors[g], offsets[g]) = (factor * f as f32, offset * o as f32);
+        (levels[g], mins[g]) = (f, o);
         let v = &values[g / 2 * 32..];
         for i in 0..16 {
             nibbles[g * 16 + i] = if g % 2 == 0 { v[i] & 15 | v[i + 16] << 4 } else { v[i] >> 4 | v[i + 16] & 0xF0 };
@@ -648,17 +673,23 @@ fn q4_k(b: &[u8], nibbles: &mut [u8], factors: &mut [f32], offsets: &mut [f32]) 
 }
 
 /// Sixteen groups of 16, each with its own 8-bit factor.
-fn q6_k(b: &[u8], out: &mut [i8], scales: &mut [f32]) {
+/// 256 values q of 6 bits, each weight d * scale * (q - 32) with a scale per 16.
+/// Kept exactly, laid out as `Six` describes.
+fn q6_k(b: &[u8], nibbles: &mut [u8], high: &mut [u8], scales: &mut [i8], factor: &mut [f32]) {
     let (low, rest) = b.split_at(128);
-    let (high, rest) = rest.split_at(64);
-    let (factors, scale) = rest.split_at(16);
-    let scale = half(scale);
-    let mut wide = [0i32; 256];
-    for half in 0..2 {
-        let (low, high) = (&low[half * 64..], &high[half * 32..]);
+    let (top, rest) = rest.split_at(64);
+    let (file_scales, d) = rest.split_at(16);
+    factor[0] = half(d);
+    for (s, &f) in scales.iter_mut().zip(file_scales) {
+        *s = f as i8;
+    }
+    nibbles.fill(0);
+    high.fill(0);
+    for part in 0..2 {
+        let (low, top) = (&low[part * 64..], &top[part * 32..]);
         for i in 0..32 {
-            let h = high[i];
-            for (k, v) in [
+            let h = top[i];
+            for (k, q) in [
                 low[i] & 15 | (h & 3) << 4,
                 low[i + 32] & 15 | (h >> 2 & 3) << 4,
                 low[i] >> 4 | (h >> 4 & 3) << 4,
@@ -667,39 +698,15 @@ fn q6_k(b: &[u8], out: &mut [i8], scales: &mut [f32]) {
             .into_iter()
             .enumerate()
             {
-                let at = half * 128 + k * 32 + i;
-                wide[at] = (v as i32 - 32) * factors[at / 16] as i8 as i32;
+                let at = part * 128 + k * 32 + i;
+                let (b, v) = (at / BLOCK, at % BLOCK);
+                nibbles[b / 2 * 32 + b % 2 * 16 + v % 16] |= (q & 15) << (v / 16 * 4);
+                high[b / 2 * 16 + v % 16] |= (q >> 4) << (b % 2 * 2 + v / 16 * 4);
             }
         }
     }
-    for (g, part) in wide.chunks_exact(BLOCK).enumerate() {
-        let max = part.iter().map(|v| v.abs()).max().unwrap_or(0).max(1);
-        scales[g] = scale * max as f32 / 127.0;
-        let divide = Divide::new(2 * max as u32);
-        for (o, &v) in out[g * BLOCK..][..BLOCK].iter_mut().zip(part) {
-            // Rounded division: (254 |v| + max) / (2 max), with the sign of v.
-            let q = divide.by(v.unsigned_abs() * 254 + max as u32) as i32;
-            *o = (if v < 0 { -q } else { q }) as i8;
-        }
-    }
 }
 
-/// Division by a fixed number up to 2^13, for numbers below 2^21, as a
-/// multiplication: exact, since 2^(21 + 14) / d is rounded up and 2^14 > d
-/// (Granlund and Montgomery). Q6_K's values reach 32 * 128 = 4096, so the
-/// numbers stay below 4096 * 255 < 2^21 and the divisor at most 8192.
-struct Divide(u64);
-
-impl Divide {
-    fn new(d: u32) -> Self {
-        debug_assert!((1..=1 << 13).contains(&d));
-        Divide((1u64 << 35).div_ceil(d as u64))
-    }
-    fn by(&self, n: u32) -> u32 {
-        debug_assert!(n < 1 << 21);
-        ((n as u64 * self.0) >> 35) as u32
-    }
-}
 
 pub fn unpack_name(name: &str) -> Option<(usize, String)> {
     let (n, rest) = name.strip_prefix("blk.")?.split_once('.')?;
@@ -710,19 +717,6 @@ pub fn unpack_name(name: &str) -> Option<(usize, String)> {
 mod tests {
     use super::*;
     use alloc::vec;
-
-    #[test]
-    fn division_by_multiplication_is_exact() {
-        for d in 1..=1 << 13 {
-            let divide = Divide::new(d);
-            // Every quotient's edges, and the largest number.
-            for q in 0..=((1u32 << 21) - 1) / d {
-                for n in [q * d, (q * d + d - 1).min((1 << 21) - 1)] {
-                    assert_eq!(divide.by(n), n / d, "{n} / {d}");
-                }
-            }
-        }
-    }
 
     #[test]
     fn q8_0_split_keeps_every_value() {
@@ -782,6 +776,22 @@ mod tests {
                 let high = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
                 (0..32).map(|i| d * ((b[6 + i % 16] >> (i / 16 * 4) & 15 | (high >> i & 1) as u8 * 16) as f32 - 16.0)).collect()
             }
+            // Q6_K, as ggml lays it out: d last, after 128 bytes of low 4 bits, 64 of
+            // high 2 bits and 16 scales.
+            14 => {
+                let (low, top, scales, d) = (&b[..128], &b[128..192], &b[192..208], half(&b[208..]));
+                let mut y = vec![0.0; 256];
+                for part in 0..2 {
+                    for l in 0..32 {
+                        let (ql, qh, sc) = (&low[part * 64..], top[part * 32 + l], &scales[part * 8..]);
+                        let q = [ql[l] & 15 | (qh & 3) << 4, ql[l + 32] & 15 | (qh >> 2 & 3) << 4, ql[l] >> 4 | (qh >> 4 & 3) << 4, ql[l + 32] >> 4 | (qh >> 6) << 4];
+                        for k in 0..4 {
+                            y[part * 128 + k * 32 + l] = d * (sc[l / 16 + 2 * k] as i8 as f32 * (q[k] as f32 - 32.0));
+                        }
+                    }
+                }
+                y
+            }
             _ => {
                 let (min, s, q) = (half(&b[2..]), &b[4..16], &b[16..]);
                 (0..256)
@@ -807,12 +817,14 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (seed >> 33) as u8
         };
-        for (format, values, bytes, cols) in [(2, 32, 18, 128), (6, 32, 22, 384), (12, 256, 144, 768), (8, 32, 34, 256), (6, 32, 22, 96)] {
+        for (format, values, bytes, cols) in [(2, 32, 18, 128), (6, 32, 22, 384), (12, 256, 144, 768), (8, 32, 34, 256), (6, 32, 22, 96), (14, 256, 210, 512)] {
             let rows = 3;
             let mut raw: Vec<u8> = (0..rows * cols / values * bytes).map(|_| byte()).collect();
             // Keep the half-precision factors small and finite.
             for group in raw.chunks_exact_mut(bytes) {
-                group[1] = 0x20 | group[1] & 0x0F;
+                // Q6_K keeps its factor last.
+                let at = if format == 14 { 209 } else { 1 };
+                group[at] = 0x20 | group[at] & 0x0F;
                 if format == 12 {
                     group[3] = 0x20 | group[3] & 0x0F;
                 }
@@ -820,7 +832,7 @@ mod tests {
             let tensor = Tensor { name: String::new(), cols, rows, format, offset: 0 };
             let mut src = Memory(raw.clone(), 0);
             let m = tensor.matrix(&mut Stream::new(&mut src), rows, cols).unwrap();
-            assert_eq!(m.packed.is_some(), cols != 96, "rows of 3 blocks stay 8-bit");
+            assert_eq!(m.packed.is_some() || m.six.is_some(), cols != 96, "rows of 3 blocks stay 8-bit");
             let want: Vec<f32> = raw.chunks_exact(bytes).flat_map(|g| dequantize(format, g)).collect();
             let mut got = vec![0.0; cols];
             for r in 0..rows {
@@ -830,21 +842,6 @@ mod tests {
                     assert!((g - w).abs() <= 1e-6 * w.abs(), "format {format}, row {r}, value {i}: {g} {w}");
                 }
             }
-        }
-    }
-
-    #[test]
-    fn k_formats_stay_close() {
-        let (mut out, mut scales) = ([0i8; 256], [0.0; 8]);
-        let mut b = vec![0u8; 210];
-        b[..128].fill(0x5A); // low nibble 10, high nibble 5
-        b[192..208].copy_from_slice(&[100, 3, 100, 3, 100, 3, 100, 3, 100, 3, 100, 3, 100, 3, 100, 3]);
-        b[208..].copy_from_slice(&0x3C00u16.to_le_bytes());
-        q6_k(&b, &mut out, &mut scales);
-        for (i, q) in [(0, 10), (16, 10), (64, 5), (200, 5)] {
-            let want = (q - 32) as f32 * if i / 16 % 2 == 0 { 100.0 } else { 3.0 };
-            let got = out[i] as f32 * scales[i / 32];
-            assert!((got - want).abs() < 10.0, "{i}: {got} {want}");
         }
     }
 }
