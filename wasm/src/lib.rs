@@ -37,13 +37,25 @@ const BADF: i32 = 8;
 const FAULT: i32 = 21;
 const NOSYS: i32 = 52;
 const MODULE: &str = "wasi_snapshot_preview1";
+/// The most one fd_write passes on; the app is told how much went, as POSIX allows.
+const MAX_WRITE: usize = 64 << 10;
+/// Tables an app may have; compilers make one.
+const TABLES: usize = 4;
 
 /// Runs the app's `_start` with `args` (the first is its name), its memory capped
 /// at `memory` bytes. Returns its exit code, or why it failed.
 pub fn run(wasm: &[u8], args: &[&str], memory: usize, host: Box<dyn Host>) -> Result<i32, String> {
     let engine = Engine::new(&Config::default());
     let module = Module::new(&engine, wasm).map_err(|e| format!("not a WebAssembly app: {e}"))?;
-    let limits = StoreLimitsBuilder::new().memory_size(memory).build();
+    // Tables live in host memory too: without a cap, a declared table of millions
+    // of entries would get past `memory`. 16 bytes covers an entry and its overhead.
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(memory)
+        .table_elements(memory / 16)
+        .tables(TABLES)
+        .memories(1)
+        .instances(1)
+        .build();
     let state = State { host, args: args.iter().map(|a| String::from(*a)).collect(), limits };
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limits);
@@ -139,8 +151,13 @@ fn wasi(l: &mut Linker<State>) -> Result<(), wasmi::errors::LinkerError> {
             for i in 0..count {
                 let iov = iovs.checked_add(i.checked_mul(8)?)?;
                 let (ptr, len) = (get_u32(mem, iov)?, get_u32(mem, iov.checked_add(4)?)?);
-                s.host.write(fd as u32, at(mem, ptr as i32, len as usize)?);
-                total = total.wrapping_add(len);
+                let bytes = at(mem, ptr as i32, len as usize)?;
+                let room = MAX_WRITE - total as usize;
+                s.host.write(fd as u32, &bytes[..bytes.len().min(room)]);
+                total += bytes.len().min(room) as u32;
+                if total as usize == MAX_WRITE {
+                    break;
+                }
             }
             put_u32(mem, written, total)?;
             Some(OK)

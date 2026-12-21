@@ -81,7 +81,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 - Memory-safe Rust from the boot code to the apps
 - Users, salted and stretched passwords, file rights checked on every operation
 - A file system that survives power cuts and detects damaged files with CRC-32
-- WebAssembly apps in a sandbox; Windows programs in user mode on their own pages, with thread-local storage, heap, virtual memory and files
+- WebAssembly apps in a sandbox that is attacked in its tests: reads outside memory, endless recursion, a 160 MB table in a 1 MB app, a 64 MB write, foreign imports and bad host pointers all fail cleanly; Windows programs in user mode on their own pages, with thread-local storage, heap, virtual memory and files
 - Programs in Rust with IronMind system calls (the `rt` crate), in user mode
 - Network on virtual machines: TCP/IP, DHCP, DNS, and downloads with `get http://...`
 

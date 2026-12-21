@@ -88,9 +88,14 @@ fn app(imports: &[(&str, usize, usize)], data: &[u8], body: &[u8]) -> Vec<u8> {
         (10, vec(&[sized])),
         (11, vec(&[segment])),
     ];
+    module(&sections)
+}
+
+/// A module from its sections (id, contents).
+fn module(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     for (id, body) in sections {
-        out.push(id);
+        out.push(*id);
         leb(body.len() as u32, &mut out);
         out.extend(body);
     }
@@ -161,6 +166,9 @@ fn memory_stays_within_its_cap() {
     assert_eq!(run_app(&wasm, 16 << 20).0, Ok(1), "the old size in pages");
 }
 
+/// Apps that try to break out of the sandbox or take more than they were given.
+mod attacks;
+
 #[test]
 fn bad_apps_fail_cleanly() {
     assert!(run_app(b"not wasm", 1 << 20).0.unwrap_err().contains("not a WebAssembly app"));
@@ -186,7 +194,10 @@ fn spin() -> Vec<u8> {
 
 #[test]
 fn shipped_apps_are_current() {
-    for (name, wasm) in [("hello", hello()), ("spin", spin())] {
+    // bomb and deep attack the sandbox, for the system test: a table of 20
+    // million entries, and a _start that calls itself.
+    let shipped = [("hello", hello()), ("spin", spin()), ("bomb", attacks::with_table(20_000_000, &[])), ("deep", app(&[], &[], &[0x10, 0]))];
+    for (name, wasm) in shipped {
         let path = format!("{}/apps/{name}.wasm", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("BLESS").is_some() {
             std::fs::write(&path, &wasm).unwrap();
