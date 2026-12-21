@@ -737,6 +737,14 @@ pub fn kill(id: u32) -> Result<(), &'static str> {
                 let slot = s.running_slot(index).ok_or("job is already ending")?;
                 if s.tasks[slot].kernel_depth > 0 {
                     s.tasks[slot].kill = true;
+                    // It stops when its call returns: wake it, if it sleeps there,
+                    // as a program waiting for its next question does.
+                    let task = &mut s.tasks[slot];
+                    if task.state == TaskState::Blocked {
+                        task.state = TaskState::Ready;
+                    } else {
+                        task.woken = true;
+                    }
                 } else {
                     s.finish(slot, JobState::Stopped, Text::EMPTY);
                 }
@@ -745,6 +753,7 @@ pub fn kill(id: u32) -> Result<(), &'static str> {
         }
         Ok(())
     })?;
+    kick_idle();
     wake_supervisor();
     Ok(())
 }

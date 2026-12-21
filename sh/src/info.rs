@@ -118,7 +118,7 @@ pub const COMMANDS: &[Command] = &[
     system("shutdown", 2, "", "switch off"),
     system("poweroff", 2, "", "the same as shutdown"),
     system("run", 3, "train | infer | bench [n] | hog | spin [--mem 16M] [--prio low|normal|high]", "queue an AI job"),
-    system("chat", 3, "[model.gguf]", "load a language model, by default the first in /models"),
+    system("chat", 3, "[model.gguf] [--seed n]", "load a language model, by default the first in /models; a seed repeats answers"),
     system("app", 3, "<file.wasm | hello> [args] [--mem 16M]", "run a WebAssembly app from /apps"),
     system("ask", 3, "<question>", "ask the loaded model"),
     system("agents", 3, "<1 to 8>", "several agents ask the loaded model at once, a benchmark and test"),

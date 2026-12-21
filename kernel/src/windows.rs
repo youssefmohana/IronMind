@@ -34,19 +34,50 @@ const HEAP: u64 = 0x103;
 const READ: u64 = 0x104;
 const SAVE: u64 = 0x105;
 const FAIL: u64 = 0x106;
+/// cores() -> processor cores, for `SHARE`'s stacks.
+const CORES: u64 = 0x107;
+/// share(entry, argument, stacks, stack) -> 1 if helpers join: each runs
+/// entry(argument) in ring 3 on the top of its core's stack, then calls `DONE`.
+const SHARE: u64 = 0x108;
+/// wait(): returns once every helper is done; ends the job if one failed.
+const WAIT: u64 = 0x109;
+/// From a helper only: its part of the shared work is done.
+pub const DONE: u64 = 0x10A;
+/// finish(text, len): end the job as done, with the text as its result.
+const FINISH: u64 = 0x10B;
+/// args() -> the command line, address in rax and length in rdx.
+const ARGS: u64 = 0x10C;
+/// score(text, len, thousandths, security): a benchmark result for the
+/// desktop, text as "name\tunit".
+const SCORE: u64 = 0x10D;
+/// training(view, len): a `ui::Training` for the desktop.
+const TRAINING: u64 = 0x10E;
+/// chat(op, a, b, c): the chat job's program, see `chat::call`.
+const CHAT_CALL: u64 = 0x10F;
 /// Left in the job's arena for laying out the program and, for Windows
 /// programs, the heap's lists: at least this, or a 16th of the budget.
 const MARGIN: usize = 256 << 10;
 const MIN_HEAP: usize = 64 << 10;
 const MAX_PATH: u64 = 1024;
-/// The thread block: 2 pages, like Windows' TEB, with the PEB inside.
-const TEB: usize = 2 * PAGE;
+/// The thread block: 2 pages, like Windows' TEB, with the PEB inside, then a
+/// page for the PEB's process parameters, all zero: MSVC's static C runtime
+/// reads their flags at start-up.
+const TEB: usize = 3 * PAGE;
+const TEB_PARAMETERS: usize = 2 * PAGE;
+/// The command line's room in the calls page.
+const LINE_ROOM: usize = PAGE - COMMAND_LINE - 1;
 const TEB_TLS_ARRAY: usize = 0x1700;
 const TEB_PEB: usize = 0x1800;
 /// Built-in jobs that run in user mode, from `programs/`.
 pub const HOG: &[u8] = include_bytes!("../../pe/apps/hog.exe");
 pub const SPIN: &[u8] = include_bytes!("../../pe/apps/spin.exe");
-const LINE: usize = 90;
+pub const TRAIN: &[u8] = include_bytes!("../../pe/apps/train.exe");
+pub const INFER: &[u8] = include_bytes!("../../pe/apps/infer.exe");
+pub const BENCH: &[u8] = include_bytes!("../../pe/apps/bench.exe");
+pub const CHAT: &[u8] = include_bytes!("../../pe/apps/chat.exe");
+/// The C runtime for Windows programs, see `programs/src/crt.rs`.
+pub const CRT: &[u8] = include_bytes!("../../pe/apps/ucrt.exe");
+const LINE: usize = 128;
 
 /// A running program, by task slot.
 pub struct Program {
@@ -63,11 +94,17 @@ pub struct Program {
     pub files: [Option<File>; FILES],
     pub last_error: u32,
     pub command_line: usize,
+    /// GetCommandLineW's copy, or 0 until asked for.
+    pub command_line_wide: usize,
     line: [u8; LINE],
     len: usize,
 }
 
 impl Program {
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
     /// Whether [at, at + len) is the program's own memory.
     pub fn check(&self, at: u64, len: u64) -> bool {
         at.checked_add(len).is_some_and(|e| at as usize >= self.start && e as usize <= self.end)
@@ -87,20 +124,26 @@ pub fn init(slots: usize) {
     PROGRAMS.with(|p| *p = all);
 }
 
-/// Run a program as job `id`. Returns only if it cannot start.
-pub fn run(id: u32, name: &str, file: &[u8]) -> Text {
-    match start(id, name, file) {
+/// Run a program as job `id`, `line` being its name and arguments. Returns only
+/// if it cannot start.
+pub fn run(id: u32, line: &str, file: &[u8]) -> Text {
+    let name = line.split_whitespace().next().unwrap_or("program");
+    match start(id, name, line, file) {
         Ok((entry, stack)) => user::enter(entry, stack),
         Err(e) => Text::new(format_args!("{name}: {e}")),
     }
 }
 
-fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::String> {
+fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::String> {
     if !user::available() {
         return Err("this computer's memory layout does not allow user mode".into());
     }
     let image = pe::parse(file)?;
-    let code = image.size.next_multiple_of(PAGE) + PAGE; // the program, then the calls into the kernel
+    // Windows programs get the C runtime beside them, as Windows keeps ucrtbase.
+    let crt = if image.native { None } else { Some(pe::parse(CRT)?) };
+    let crt_at = image.size.next_multiple_of(PAGE);
+    let crt_size = crt.as_ref().map_or(0, |c| c.size.next_multiple_of(PAGE));
+    let code = crt_at + crt_size + PAGE; // the program, the C runtime, then the calls into the kernel
     // Thread-local storage needs a block per thread; its size is in the TLS
     // directory, which can be read only once the program is laid out, so
     // leave room for a block as large as the image.
@@ -126,9 +169,23 @@ fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::
     region.fill(0);
     let calls = base + code - PAGE;
     write_calls(&mut region[code - PAGE..code]);
-    let resolve = |library: &str, function: &str| {
+    let kernel = |library: &str, function: &str| {
         let n = FUNCTIONS.iter().position(|&(l, f)| l == library && f == function)?;
         Some((calls + 16 * n) as u64)
+    };
+    let crt_exports = match &crt {
+        Some(c) => {
+            let mem = &mut region[crt_at..crt_at + c.size];
+            c.load(CRT, mem, kernel).map_err(|e| alloc::format!("the C runtime: {e}"))?;
+            c.exports(mem)?
+        }
+        None => alloc::vec::Vec::new(),
+    };
+    let resolve = |library: &str, function: &str| {
+        if is_crt(library) {
+            return crt_exports.iter().find(|(name, _)| name == function).map(|&(_, at)| at);
+        }
+        kernel(library, function)
     };
     let mut entry = image.load(file, &mut region[..image.size], resolve)?;
     let (stack_bottom, teb) = (base + code, base + code + STACK);
@@ -143,6 +200,7 @@ fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::
     put(region, teb + 0x58, (teb + TEB_TLS_ARRAY) as u64);
     put(region, teb + 0x60, (teb + TEB_PEB) as u64);
     put(region, teb + TEB_PEB + 0x10, base as u64);
+    put(region, teb + TEB_PEB + 0x20, (teb + TEB_PARAMETERS) as u64);
     if let Some(tls) = image.tls(region, base as u64)? {
         let block = teb + TEB;
         let len = tls.len.checked_add(tls.zeros).filter(|&n| n <= thread - TEB).ok_or("the program's thread-local storage is too large")?;
@@ -155,9 +213,9 @@ fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::
             entry = (calls + STARTER) as u64;
         }
     }
-    let line = &mut region[code - PAGE + COMMAND_LINE..code - 1];
-    let n = name.len().min(line.len() - 1);
-    line[..n].copy_from_slice(&name.as_bytes()[..n]);
+    let room = &mut region[code - PAGE + COMMAND_LINE..code - 1];
+    let n = line.len().min(room.len() - 1);
+    room[..n].copy_from_slice(&line.as_bytes()[..n]);
 
     let heap_start = base + size - heap;
     let program = Program {
@@ -173,6 +231,7 @@ fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::
         files: [None; FILES],
         last_error: 0,
         command_line: calls + COMMAND_LINE,
+        command_line_wide: 0,
         line: [0; LINE],
         len: 0,
     };
@@ -184,6 +243,19 @@ fn start(id: u32, name: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::
     let stack = (stack_top - 64) & !15;
     put(region, stack - 8, (calls + 16 * RETURN) as u64);
     Ok((entry, stack as u64 - 8))
+}
+
+/// Where `at` lies in the running program's memory, counted from its start,
+/// for fault reports: the program's image is first, then the C runtime's.
+pub fn offset(at: u64) -> Option<u64> {
+    let slot = sched::current();
+    PROGRAMS.with(|p| p.get(slot)?.as_ref().filter(|p| p.check(at, 1)).map(|p| at - p.start as u64))
+}
+
+/// The libraries of Microsoft's C runtime, which `CRT` stands in for: the
+/// universal one under its api-ms-win-crt-* names, and MinGW's msvcrt.
+fn is_crt(library: &str) -> bool {
+    library.starts_with("api-ms-win-crt-") || matches!(library, "ucrtbase.dll" | "vcruntime140.dll" | "vcruntime140_1.dll" | "msvcrt.dll")
 }
 
 /// 16 bytes per function: mov eax, n; int GATE; ret. The last one ends the
@@ -272,6 +344,73 @@ pub fn call(frame: &mut Frame) -> usize {
             sched::fail_current(format_args!("{}", core::str::from_utf8(text).unwrap_or("(not text)")));
             return sched::switch(frame, false);
         }
+        CORES => crate::smp::cores() as u64,
+        SHARE => {
+            let cores = crate::smp::cores() as u64;
+            let stacks_fit = r9 >= 16 << 10 && r9 % 16 == 0 && r8 % 16 == 0 && r9.checked_mul(cores).is_some_and(|n| p.check(r8, n));
+            if !stacks_fit {
+                return end(frame, slot, Some(p), "gave helpers stacks outside its memory");
+            }
+            crate::smp::share_program(rcx, rdx, r8, r9) as u64
+        }
+        WAIT => {
+            let why = slow(crate::smp::finish_program);
+            if why != 0 {
+                let why = match why {
+                    crate::smp::CALLED => "called the kernel from shared work",
+                    crate::smp::TOO_LONG => "ran shared work for over 10 s",
+                    crate::smp::STOPPED => "was stopped",
+                    _ => "faulted in shared work",
+                };
+                return end(frame, slot, Some(p), why);
+            }
+            0
+        }
+        FINISH => {
+            let text = if p.check(rcx, rdx) { unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx.min(96) as usize) } } else { b"(no result)" };
+            flush(&mut p);
+            PROGRAMS.with(|all| all[slot] = Some(p));
+            sched::end_current(Text::new(format_args!("{}", core::str::from_utf8(text).unwrap_or("(not text)"))));
+            return sched::switch(frame, false);
+        }
+        ARGS => {
+            let at = p.command_line as u64;
+            let len = unsafe { core::slice::from_raw_parts(at as *const u8, LINE_ROOM) }.iter().position(|&b| b == 0).unwrap_or(0);
+            frame.regs[11] = len as u64;
+            at
+        }
+        SCORE => {
+            if rdx > 128 || !p.check(rcx, rdx) {
+                return end(frame, slot, Some(p), "passed a score from outside its memory");
+            }
+            let text = core::str::from_utf8(unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx as usize) }).unwrap_or("?\t?");
+            let (name, unit) = text.split_once('\t').unwrap_or((text, ""));
+            crate::jobs::show_score(p.id, ui::Score { security: r9 != 0, name: intern(name), unit: intern(unit), milli: r8 });
+            0
+        }
+        TRAINING => {
+            if rdx != size_of::<ui::Training>() as u64 || !p.check(rcx, rdx) {
+                return end(frame, slot, Some(p), "passed a training view from outside its memory");
+            }
+            // Every field is a number, so any bytes make a valid view.
+            let view = unsafe { (rcx as *const ui::Training).read_unaligned() };
+            crate::jobs::show_training(p.id, view);
+            0
+        }
+        CHAT_CALL => {
+            let memory = |at: u64, len: u64| p.check(at, len);
+            let result = crate::chat::call(p.id, rcx, rdx, r8, r9, &memory, &|f| slow(f));
+            match result {
+                Ok(r) => r,
+                Err(crate::chat::Refused::Bad(why)) => return end(frame, slot, Some(p), why),
+                Err(crate::chat::Refused::Load(text)) => {
+                    flush(&mut p);
+                    PROGRAMS.with(|all| all[slot] = Some(p));
+                    sched::end_current(text);
+                    return sched::switch(frame, false);
+                }
+            }
+        }
         n => match win32::call(&mut p, n, frame) {
             Ok(r) => r,
             Err(why) => return end(frame, slot, Some(p), why),
@@ -299,9 +438,39 @@ fn file_call(read: bool, path: &[u8], data: &mut [u8]) -> Result<usize, &'static
             data[..bytes.len()].copy_from_slice(&bytes);
             Ok(bytes.len())
         } else {
+            // Its folder too, if that is missing.
+            if let Some((folder, _)) = path.rsplit_once('/').filter(|(f, _)| !f.is_empty()) {
+                if storage::is_dir(folder).is_err() {
+                    storage::make_dir(folder)?;
+                }
+            }
             storage::write(path, data).map(|()| 0)
         }
     })
+}
+
+/// Names that programs give the desktop live as long as the kernel; the same
+/// name is kept once, and at most `NAMES` of them.
+fn intern(name: &str) -> &'static str {
+    const NAMES: usize = 64;
+    static ALL: Global<alloc::vec::Vec<&'static str>> = Global::new(alloc::vec::Vec::new());
+    let mut end = name.len().min(40);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = &name[..end];
+    // From the kernel's heap: the job's memory goes when the job ends.
+    sched::kernel_call(|| ALL.with(|all| {
+        if let Some(&known) = all.iter().find(|&&n| n == name) {
+            return known;
+        }
+        if all.len() == NAMES {
+            return "(other)";
+        }
+        let kept: &'static str = alloc::boxed::Box::leak(name.into());
+        all.push(kept);
+        kept
+    }))
 }
 
 fn end(frame: &mut Frame, slot: usize, p: Option<Program>, why: &str) -> usize {

@@ -25,6 +25,7 @@ const GUI: u16 = 2;
 const EFI_APPLICATION: u16 = 10;
 const EXECUTABLE: u16 = 0x2;
 const DLL: u16 = 0x2000;
+const EXPORTS: usize = 0;
 const IMPORTS: usize = 1;
 const RELOCATIONS: usize = 5;
 const THREAD_LOCALS: usize = 9;
@@ -205,6 +206,29 @@ impl Image {
         self.relocate(mem, start.wrapping_sub(self.base))?;
         self.import(mem, &mut resolve)?;
         Ok(start + self.entry as u64)
+    }
+
+    /// The functions a laid-out image offers others by name, with their
+    /// addresses: how the C runtime gives its functions to programs.
+    pub fn exports(&self, mem: &[u8]) -> Result<Vec<(String, u64)>, String> {
+        let (at, len) = self.directories[EXPORTS];
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let start = mem.as_ptr() as u64;
+        let field = |k| u32_at(mem, at + k).map(|v| v as usize).ok_or(DAMAGED);
+        let (functions, names, addresses, name_list, numbers) = (field(20)?, field(24)?, field(28)?, field(32)?, field(36)?);
+        let mut out = Vec::with_capacity(names.min(4096));
+        for i in 0..names {
+            let name = name_at(mem, u32_at(mem, name_list + 4 * i).ok_or(DAMAGED)? as usize).ok_or(DAMAGED)?;
+            let n = u16_at(mem, numbers + 2 * i).ok_or(DAMAGED)? as usize;
+            let rva = u32_at(mem, addresses + 4 * n).filter(|_| n < functions).ok_or(DAMAGED)? as usize;
+            if rva >= self.size {
+                return Err(DAMAGED.into());
+            }
+            out.push((name.to_string(), start + rva as u64));
+        }
+        Ok(out)
     }
 
     /// Add `delta` to every address the program keeps.
@@ -458,6 +482,29 @@ mod tests {
         assert!(img.tls(&mem, start).is_err());
         img.directories[THREAD_LOCALS] = (0, 0);
         assert!(img.tls(&mem, start).unwrap().is_none());
+    }
+
+    #[test]
+    fn exports_are_read_by_name() {
+        let mut img = Image { size: 0x2000, entry: 0, base: 0, native: false, headers: 0x400, sections: Vec::new(), directories: [(0, 0); 16] };
+        let mut mem = vec![0u8; 0x2000];
+        img.directories[EXPORTS] = (0x1000, 40);
+        let put = |mem: &mut Vec<u8>, at: usize, v: u32| mem[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        // Two functions, two names, listed in the other order.
+        for (k, v) in [(20, 2), (24, 2), (28, 0x1100), (32, 0x1200), (36, 0x1300)] {
+            put(&mut mem, 0x1000 + k, v);
+        }
+        put(&mut mem, 0x1100, 0x1800);
+        put(&mut mem, 0x1104, 0x1900);
+        put(&mut mem, 0x1200, 0x1400);
+        put(&mut mem, 0x1204, 0x1410);
+        mem[0x1400..0x1405].copy_from_slice(b"puts\0");
+        mem[0x1410..0x1417].copy_from_slice(b"malloc\0");
+        mem[0x1300..0x1304].copy_from_slice(&[1, 0, 0, 0]);
+        let start = mem.as_ptr() as u64;
+        assert_eq!(img.exports(&mem).unwrap(), vec![("puts".to_string(), start + 0x1900), ("malloc".to_string(), start + 0x1800)]);
+        mem[0x1302] = 9; // a number past the functions
+        assert!(img.exports(&mem).is_err());
     }
 
     #[test]

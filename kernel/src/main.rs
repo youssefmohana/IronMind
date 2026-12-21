@@ -26,6 +26,7 @@ mod storage;
 mod user;
 mod users;
 mod win32;
+mod win32_rt;
 mod windows;
 
 use console::{Framebuffer, CONSOLE};

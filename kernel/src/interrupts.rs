@@ -104,6 +104,9 @@ extern "C" {
 }
 
 extern "win64" fn interrupt(frame: &mut Frame) -> usize {
+    if user::visiting(frame) {
+        return visit_interrupt(frame);
+    }
     match frame.vector {
         TIMER => {
             apic_write(0xB0, 0);
@@ -136,6 +139,30 @@ extern "win64" fn interrupt(frame: &mut Frame) -> usize {
     }
 }
 
+/// An interrupt while this helper runs part of a program's shared work in ring
+/// 3. The helper's own task is not switched: the visit ends, or goes on.
+fn visit_interrupt(frame: &mut Frame) -> usize {
+    use crate::smp;
+    match frame.vector {
+        NMI if HALTING.load(Ordering::Relaxed) => cpu::halt(),
+        // The program's helper entry calls the kernel once, when it is done.
+        user::GATE => user::leave(frame, if frame.regs[14] == crate::windows::DONE { smp::DONE } else { smp::CALLED }),
+        v if v >= 32 => {
+            if v == FLUSH {
+                serve_flush();
+            }
+            if v != SPURIOUS {
+                apic_write(0xB0, 0);
+            }
+            match smp::visit_over() {
+                Some(why) => user::leave(frame, why),
+                None => frame as *mut Frame as usize,
+            }
+        }
+        v => user::leave(frame, smp::FAULT + v),
+    }
+}
+
 fn exception(frame: &mut Frame) -> usize {
     let name = match frame.vector {
         0 => "divide error",
@@ -146,12 +173,21 @@ fn exception(frame: &mut Frame) -> usize {
         _ => "CPU exception",
     };
     // A fault while interrupts were off happened inside the kernel itself.
-    if frame.cs & 3 == 3 || frame.rflags & 0x200 != 0 && sched::job_at_fault() {
-        sched::fail_current(format_args!("{name} at {:#x}", frame.rip));
-        return sched::switch(frame, false);
-    }
     let address: u64;
     unsafe { asm!("mov {}, cr2", out(reg) address) };
+    if frame.cs & 3 == 3 || frame.rflags & 0x200 != 0 && sched::job_at_fault() {
+        // For a page fault, also the address it reached for and whether it wrote.
+        match frame.vector {
+            14 => sched::fail_current(format_args!(
+                "{name} at {:#x} (+{:#x}), {} {address:#x}",
+                frame.rip,
+                crate::windows::offset(frame.rip).unwrap_or(0),
+                if frame.error & 2 != 0 { "writing" } else { "reading" }
+            )),
+            _ => sched::fail_current(format_args!("{name} at {:#x}", frame.rip)),
+        }
+        return sched::switch(frame, false);
+    }
     crate::fatal(format_args!(
         "{name} (vector {}, error {:#x}) at {:#x}, cr2 {address:#x}",
         frame.vector, frame.error, frame.rip

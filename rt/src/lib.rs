@@ -17,6 +17,8 @@
 
 #![no_std]
 
+extern crate alloc;
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -39,6 +41,24 @@ pub mod call {
     pub const SAVE: u64 = 0x105;
     /// fail(text, len): end the job as failed, with the reason.
     pub const FAIL: u64 = 0x106;
+    /// cores() -> processor cores.
+    pub const CORES: u64 = 0x107;
+    /// share(entry, argument, stacks, stack) -> 1 if other cores join, see `parallel`.
+    pub const SHARE: u64 = 0x108;
+    /// wait(): once the other cores are done with the shared work.
+    pub const WAIT: u64 = 0x109;
+    /// From a helper: done with the shared work.
+    pub const DONE: u64 = 0x10A;
+    /// finish(text, len): end the job as done, with the text as its result.
+    pub const FINISH: u64 = 0x10B;
+    /// args() -> the command line: address in rax, length in rdx.
+    pub const ARGS: u64 = 0x10C;
+    /// score(text, len, thousandths, security): a benchmark result, "name\tunit".
+    pub const SCORE: u64 = 0x10D;
+    /// training(view, len): a `ui::Training` for the desktop.
+    pub const TRAINING: u64 = 0x10E;
+    /// chat(op, a, b, c): for the chat job, see `kernel/src/chat.rs`.
+    pub const CHAT: u64 = 0x10F;
 }
 
 /// The interrupt that programs call the kernel with.
@@ -92,6 +112,102 @@ pub fn read(path: &str, buffer: &mut [u8]) -> Result<usize, ()> {
 pub fn save(path: &str, data: &[u8]) -> Result<(), ()> {
     let (n, _) = unsafe { syscall(call::SAVE, path.as_ptr() as u64, path.len() as u64, data.as_ptr() as u64, data.len() as u64) };
     if n == u64::MAX { Err(()) } else { Ok(()) }
+}
+
+/// Processor cores, this one included. They never change while a program runs.
+pub fn cores() -> usize {
+    static CORES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let mut n = CORES.load(core::sync::atomic::Ordering::Relaxed);
+    if n == 0 {
+        n = unsafe { syscall(call::CORES, 0, 0, 0, 0).0 as usize };
+        CORES.store(n, core::sync::atomic::Ordering::Relaxed);
+    }
+    n
+}
+
+/// Bytes the heap started with: what is left of the job's memory budget.
+pub fn heap_size() -> usize {
+    HEAP_SIZE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+static HEAP_SIZE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The command line: the program's name, then its arguments.
+pub fn args() -> &'static str {
+    let (at, len) = unsafe { syscall(call::ARGS, 0, 0, 0, 0) };
+    // SAFETY: the kernel wrote it into the program's own memory, which stays.
+    core::str::from_utf8(unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) }).unwrap_or("")
+}
+
+/// End the job as done, with `result` as what it gave.
+pub fn finish(result: &str) -> ! {
+    unsafe { syscall(call::FINISH, result.as_ptr() as u64, result.len() as u64, 0, 0) };
+    // The kernel never returns from FINISH.
+    loop {}
+}
+
+/// Work on all cores. The other cores run `helper` in user mode on stacks of
+/// this program's; the kernel only lets them in and takes them back out.
+pub mod parallel {
+    use super::{call, syscall};
+    use alloc::vec::Vec;
+    use core::cell::UnsafeCell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    const STACK: usize = 64 << 10;
+
+    struct Work<'a> {
+        next: AtomicUsize,
+        parts: usize,
+        work: &'a (dyn Fn(usize) + Sync),
+    }
+
+    impl Work<'_> {
+        fn take_parts(&self) {
+            loop {
+                let i = self.next.fetch_add(1, Ordering::Relaxed);
+                if i >= self.parts {
+                    return;
+                }
+                (self.work)(i);
+            }
+        }
+    }
+
+    /// Where helpers start, with the shared work as argument.
+    extern "efiapi" fn helper(work: *const Work<'static>) -> ! {
+        // SAFETY: `run` keeps the work alive until every helper has called DONE.
+        unsafe { (*work).take_parts() };
+        unsafe { syscall(call::DONE, 0, 0, 0, 0) };
+        // The kernel never returns from DONE.
+        loop {}
+    }
+
+    struct Stacks(UnsafeCell<Vec<u8>>);
+    // Only the program's own thread uses the list; helpers only run on the stacks.
+    unsafe impl Sync for Stacks {}
+    static STACKS: Stacks = Stacks(UnsafeCell::new(Vec::new()));
+
+    /// Calls `work` for every number below `parts`, spread over the cores, and
+    /// `beside` on this one meanwhile: an `ai::parallel::Runner`, for `set_runner`.
+    pub fn run(parts: usize, work: &(dyn Fn(usize) + Sync), beside: &mut dyn FnMut()) {
+        let shared = Work { next: AtomicUsize::new(0), parts, work };
+        let cores = super::cores();
+        // SAFETY: only this thread uses the list, and never while helpers run.
+        let stacks = unsafe { &mut *STACKS.0.get() };
+        if stacks.len() < cores * STACK + 16 {
+            *stacks = alloc::vec![0; cores * STACK + 16];
+        }
+        let base = (stacks.as_ptr() as u64 + 15) & !15;
+        let entry = helper as extern "efiapi" fn(*const Work<'static>) -> ! as usize as u64;
+        let at = &shared as *const Work as u64;
+        let joined = cores > 1 && parts > 1 && unsafe { syscall(call::SHARE, entry, at, base, STACK as u64).0 == 1 };
+        beside();
+        shared.take_parts();
+        if joined {
+            unsafe { syscall(call::WAIT, 0, 0, 0, 0) };
+        }
+    }
 }
 
 pub struct Out;
@@ -149,6 +265,7 @@ unsafe impl GlobalAlloc for Alloc {
 /// Only once, before anything is allocated.
 pub unsafe fn start_heap() {
     let (start, size) = syscall(call::HEAP, 0, 0, 0, 0);
+    HEAP_SIZE.store(size as usize, core::sync::atomic::Ordering::Relaxed);
     if size > 0 {
         (*HEAP.0.get()).init(start as *mut u8, size as usize);
     }

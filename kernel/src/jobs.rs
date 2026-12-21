@@ -1,11 +1,8 @@
 //! Built-in AI jobs. They run in their own task, inside their memory budget.
 
-use crate::cpu::{self, Global};
-use crate::{apps, chat, log, sched, sched::Text, storage};
-use ai::nn::{test_circle, train_circle, Mlp, Progress, CIRCLE_SAMPLES};
-use ui::{Score, Scores, Training, GRID, SAMPLES};
-
-const _: () = assert!(CIRCLE_SAMPLES == SAMPLES);
+use crate::cpu::Global;
+use crate::{apps, chat, sched::Text};
+use ui::{Score, Scores, Training};
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -45,15 +42,16 @@ impl Kind {
 }
 
 pub fn run(id: u32, kind: Kind) -> Text {
+    use crate::windows;
+    // In user mode: a program can only harm itself.
     match kind {
-        Kind::Train => train(id),
-        Kind::Infer => infer(id),
-        Kind::Bench(n) => bench(id, n),
-        // In user mode: a program can only harm itself.
-        Kind::Hog => crate::windows::run(id, "hog", crate::windows::HOG),
+        Kind::Train => windows::run(id, "train", windows::TRAIN),
+        Kind::Infer => windows::run(id, "infer", windows::INFER),
+        Kind::Bench(n) => windows::run(id, &alloc::format!("bench {n}"), windows::BENCH),
+        Kind::Hog => windows::run(id, "hog", windows::HOG),
         Kind::Chat => chat::run(id),
         Kind::App => apps::run(id),
-        Kind::Spin => crate::windows::run(id, "spin", crate::windows::SPIN),
+        Kind::Spin => windows::run(id, "spin", windows::SPIN),
     }
 }
 
@@ -63,86 +61,25 @@ pub static SCORES: Global<Scores> = Global::new(Scores::EMPTY);
 /// The latest training run, for the desktop.
 pub static TRAINING: Global<Training> = Global::new(Training::EMPTY);
 
-const MODEL_DIR: &str = "/models";
-const MODEL: &str = "/models/circle.rnn";
+/// A score from job `id`. The newest run takes the view over.
+pub fn show_score(id: u32, score: Score) {
+    SCORES.with(|s| {
+        if s.job < id {
+            *s = Scores { job: id, ..Scores::EMPTY };
+        }
+        if s.job == id {
+            s.push(score);
+        }
+    });
+}
 
-fn show(id: u32, p: &Progress) {
-    // Work on copies: this allocates, and that must not happen inside a lock.
-    let (mut grid, mut points) = ([0; GRID * GRID], [[0; 3]; SAMPLES]);
-    p.paint(&mut grid, &mut points);
+/// Training progress from job `id`, as the program drew it.
+pub fn show_training(id: u32, mut view: Training) {
+    view.job = id;
+    view.loss_len = view.loss_len.min(view.loss.len());
     TRAINING.with(|t| {
-        if t.job != id {
-            return; // a newer run took over the view
+        if t.job <= id {
+            *t = view;
         }
-        t.step = p.step as u32;
-        t.correct = p.correct as u32;
-        if t.loss_len < t.loss.len() {
-            t.loss[t.loss_len] = (p.loss * 1000.0) as u32;
-            t.loss_len += 1;
-        }
-        t.grid = grid;
-        t.points = points;
     });
-}
-
-fn train(id: u32) -> Text {
-    const STEPS: usize = 1000;
-    let start = cpu::tsc();
-    let mut result = (0.0, 0);
-    TRAINING.with(|t| *t = Training { job: id, steps: STEPS as u32, ..Training::EMPTY });
-    let net = train_circle(STEPS, |p| {
-        if p.step % 250 == 0 && p.step < STEPS {
-            log!("[job {id}] step {}: loss {:.3}, {}/{SAMPLES} correct", p.step, p.loss, p.correct);
-        }
-        show(id, &p);
-        result = (p.loss, p.correct);
-    });
-    let ms = cpu::micros_since(start) / 1000;
-    match save(&net) {
-        Ok(()) => log!("[job {id}] saved {MODEL}"),
-        Err(e) => log!("[job {id}] the network was not saved: {e}"),
-    }
-    Text::new(format_args!("loss {:.3}, {}/{SAMPLES} correct, {ms} ms", result.0, result.1))
-}
-
-fn save(net: &Mlp) -> Result<(), &'static str> {
-    if storage::is_dir(MODEL_DIR).is_err() {
-        storage::make_dir(MODEL_DIR)?;
-    }
-    storage::write(MODEL, &net.to_bytes())
-}
-
-/// Load the saved network and test it on new points.
-fn infer(id: u32) -> Text {
-    let bytes = match storage::read(MODEL, 1 << 20) {
-        Ok(b) => b,
-        Err(e) => return Text::new(format_args!("could not load {MODEL}: {e}")),
-    };
-    let Some(mut net) = Mlp::from_bytes(&bytes, SAMPLES) else {
-        return Text::new(format_args!("{MODEL} is not a network"));
-    };
-    let mut result = (0.0, 0);
-    TRAINING.with(|t| *t = Training { job: id, ..Training::EMPTY });
-    let ok = test_circle(&mut net, |p| {
-        show(id, &p);
-        result = (p.loss, p.correct);
-    });
-    if !ok {
-        return Text::new(format_args!("{MODEL} expects different inputs"));
-    }
-    Text::new(format_args!("loaded network: loss {:.3}, {}/{SAMPLES} new points correct", result.0, result.1))
-}
-
-/// The AI and security benchmark, the same code as on Linux (the `bench` crate).
-fn bench(id: u32, n: usize) -> Text {
-    let budget = sched::jobs().iter().find(|j| j.id == id).map_or(16 << 20, |j| j.mem);
-    SCORES.with(|s| *s = Scores { job: id, ..Scores::EMPTY });
-    // Leave room for the job's own lists and the allocator's bookkeeping.
-    let scores = bench::run(n, budget.saturating_sub(4 << 20), &|| cpu::micros_since(0), |s| {
-        log!("[job {id}] {s}");
-        let score = Score { security: s.area == bench::Area::Security, name: s.name, unit: s.unit, milli: s.milli };
-        SCORES.with(|v| v.push(score));
-    });
-    let f = scores[0].milli;
-    Text::new(format_args!("{} tests, see the log; {n}x{n} f32 matrix product: {}.{:02} GFLOPS", scores.len(), f / 1000, f % 1000 / 10))
 }
