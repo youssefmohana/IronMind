@@ -33,6 +33,7 @@ rustos_llm_c2:    .fill 8, 4, 0x3f000000
 rustos_llm_one:   .fill 8, 4, 0x3f800000
 rustos_llm_bias:  .fill 8, 4, 127
 rustos_llm_nib:    .fill 32, 1, 0x0f
+rustos_llm_three:  .fill 32, 1, 0x03
 rustos_llm_x10:    .fill 32, 1, 0x10
 rustos_llm_bits:   .quad 0x8040201008040201, 0x8040201008040201, 0x8040201008040201, 0x8040201008040201
 rustos_llm_spread: .fill 8, 1, 0
@@ -315,9 +316,26 @@ rustos_llm_max:
     vpmaddwd ymm\to, ymm\to, ymmword ptr [rip + rustos_llm_ones16]
 .endm
 
-# rcx: pointer to MatVec4. Blocks per row: a multiple of 4.
-.globl rustos_llm_matvec4
-rustos_llm_matvec4:
+# As LLM_PAIR, for 2-bit values: 16 bytes per pair, byte j holding value j of
+# A, of B, value 16 + j of A, of B, two bits each from the lowest.
+.macro LLM_PAIR2 to, k
+    vbroadcasti128 ymm5, xmmword ptr [r8 + 16 * \k]
+    vpsrlw ymm1, ymm5, 2
+    vpblendd ymm1, ymm5, ymm1, 0xF0
+    vpsrlw ymm2, ymm5, 4
+    vpsrlw ymm5, ymm5, 6
+    vpblendd ymm2, ymm2, ymm5, 0xF0
+    vpand ymm1, ymm1, ymmword ptr [rip + rustos_llm_three]
+    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_three]
+    vpmaddubsw ymm1, ymm1, ymmword ptr [rax + 64 * \k]
+    vpmaddubsw ymm2, ymm2, ymmword ptr [rax + 64 * \k + 32]
+    vpaddw ymm\to, ymm1, ymm2
+    vpmaddwd ymm\to, ymm\to, ymmword ptr [rip + rustos_llm_ones16]
+.endm
+
+# rcx: pointer to MatVec4. Blocks per row: a multiple of 4. \pair reads a pair
+# of blocks, whose values take \eight bytes per 8 blocks and \four per 4.
+.macro LLM_MATVEC pair, eight, four
     push rbx
     push rsi
     push rdi
@@ -347,11 +365,11 @@ rustos_llm_matvec4:
     # Eight blocks at a time, their sums in the order 0 2 4 6 1 3 5 7.
     cmp rbx, r15
     jae 5f
-    LLM_PAIR 3, 0
-    LLM_PAIR 4, 1
+    \pair 3, 0
+    \pair 4, 1
     vphaddd ymm3, ymm3, ymm4
-    LLM_PAIR 4, 2
-    LLM_PAIR 2, 3
+    \pair 4, 2
+    \pair 2, 3
     vphaddd ymm4, ymm4, ymm2
     vphaddd ymm3, ymm3, ymm4
     vmovdqu ymm4, ymmword ptr [r13 + rbx * 4]
@@ -364,7 +382,9 @@ rustos_llm_matvec4:
     vpmulld ymm4, ymm4, ymm5
     vpsubd ymm3, ymm3, ymm4
     vcvtdq2ps ymm3, ymm3
-    vmulps ymm3, ymm3, ymmword ptr [rdx + rbx * 4]
+    # Without offsets, the factors are half floats.
+    vcvtph2ps ymm4, xmmword ptr [rdx + rbx * 2]
+    vmulps ymm3, ymm3, ymm4
     jmp 6f
 4:
     # factor * sum - offset * sum of x
@@ -375,7 +395,7 @@ rustos_llm_matvec4:
     vsubps ymm3, ymm3, ymm4
 6:
     vfmadd231ps ymm0, ymm3, ymmword ptr [r12 + rbx * 4]
-    add r8, 128
+    add r8, \eight
     add rax, 256
     add rbx, 8
     jmp 3b
@@ -383,8 +403,8 @@ rustos_llm_matvec4:
     # Four blocks left, their sums in the order 0 2 1 3.
     cmp rbx, r11
     jae 8f
-    LLM_PAIR 3, 0
-    LLM_PAIR 4, 1
+    \pair 3, 0
+    \pair 4, 1
     vphaddd ymm3, ymm3, ymm4
     vphaddd ymm3, ymm3, ymm3
     vpermq ymm3, ymm3, 0x08
@@ -397,7 +417,8 @@ rustos_llm_matvec4:
     vpmulld xmm4, xmm4, xmm5
     vpsubd xmm3, xmm3, xmm4
     vcvtdq2ps xmm3, xmm3
-    vmulps xmm3, xmm3, xmmword ptr [rdx + rbx * 4]
+    vcvtph2ps xmm4, qword ptr [rdx + rbx * 2]
+    vmulps xmm3, xmm3, xmm4
     jmp 10f
 7:
     vcvtdq2ps xmm3, xmm3
@@ -409,7 +430,7 @@ rustos_llm_matvec4:
     # The upper half of ymm3 is 0 here.
     vmulps xmm3, xmm3, xmmword ptr [r12 + rbx * 4]
     vaddps ymm0, ymm0, ymm3
-    add r8, 64
+    add r8, \four
 8:
     vextractf128 xmm1, ymm0, 1
     vaddps xmm0, xmm0, xmm1
@@ -421,10 +442,13 @@ rustos_llm_matvec4:
 13:
     vmovss dword ptr [r10], xmm0
     add r10, 4
-    lea rdx, [rdx + r11 * 4]
     test r14, r14
-    jz 11f
+    jz 14f
+    lea rdx, [rdx + r11 * 4]
     lea r14, [r14 + r11 * 4]
+    jmp 11f
+14:
+    lea rdx, [rdx + r11 * 2]
 11:
     test r9, r9
     jz 12f
@@ -442,6 +466,16 @@ rustos_llm_matvec4:
     pop rsi
     pop rbx
     ret
+.endm
+
+.globl rustos_llm_matvec4
+rustos_llm_matvec4:
+    LLM_MATVEC LLM_PAIR, 128, 64
+
+# The same for 2-bit values, laid out as LLM_PAIR2 reads them.
+.globl rustos_llm_matvec2
+rustos_llm_matvec2:
+    LLM_MATVEC LLM_PAIR2, 64, 32
 
 # rcx: 8-bit values, rdx: blocks (even), r8: out in pairs of blocks A, B: values
 # 0-15 of A, of B, then 16-31 of A, of B. r9: out, the sum of each block (i32).
@@ -652,7 +686,8 @@ struct MatVec4 {
     nibbles: *const u8,
     /// Null for 4-bit weights.
     high: *const u32,
-    factors: *const f32,
+    /// Half floats if there are no offsets, else floats.
+    factors: *const u8,
     /// Null if the weights are factor * (q * times[0] - times[1]).
     offsets: *const f32,
     x: *const i8,
@@ -688,6 +723,7 @@ extern "win64" {
     fn rustos_llm_dots(rows: *const Rows);
     fn rustos_llm_mix(rows: *const Rows);
     fn rustos_llm_matvec4(args: *const MatVec4);
+    fn rustos_llm_matvec2(args: *const MatVec4);
     fn rustos_llm_pair(data: *const i8, blocks: usize, paired: *mut i8, sums: *mut i32);
     fn rustos_llm_shifted_exp(x: *mut f32, n: usize, shift_factor: *const f32, sum: *mut f32);
     fn rustos_llm_silu(x: *mut f32, n: usize);
@@ -832,8 +868,14 @@ pub struct Packed {
     pub high: Vec<u32>,
     /// Low halves of 8-bit weights, laid out like `nibbles`, or empty.
     pub low: Vec<u8>,
-    /// Per block, in `slot` order.
+    /// With `low`: the top 2 bits of each weight, for a first guess from a quarter
+    /// of the bytes, laid out as `LLM_PAIR2` reads them. Empty until `add_quarters`.
+    pub quarters: Vec<u8>,
+    /// Per block, in `slot` order, if there are offsets; else empty, see `halves`.
     pub factors: Vec<f32>,
+    /// Per block like `factors`, if there are no offsets: the factor as a half float,
+    /// as the file keeps it, so every token reads 2 bytes per block instead of 4.
+    pub halves: Vec<u16>,
     /// Per block like `factors`, or empty.
     pub offsets: Vec<f32>,
     pub times: [i32; 2],
@@ -843,6 +885,13 @@ pub struct Packed {
 fn nibble(nibbles: &[u8], b: usize, i: usize) -> i32 {
     let byte = nibbles[b / 2 * 32 + b % 2 * 16 + i % 16];
     (if i < 16 { byte & 15 } else { byte >> 4 }) as i32
+}
+
+/// Byte `g` of `Packed::quarters`, from the 4-bit high halves h + 8 in `nibbles`:
+/// the top 2 bits of each, for value j of blocks A and B, then value 16 + j.
+fn quarter(nibbles: &[u8], g: usize) -> u8 {
+    let (a, b) = (nibbles[g / 16 * 32 + g % 16], nibbles[g / 16 * 32 + 16 + g % 16]);
+    (a >> 2 & 3) | (b >> 2 & 3) << 2 | (a >> 6 & 3) << 4 | (b >> 6 & 3) << 6
 }
 
 impl Packed {
@@ -855,6 +904,14 @@ impl Packed {
         nibble(&self.nibbles, b, i) | high << 4
     }
 
+    /// The factor of the block at `s`, in `slot` order.
+    fn factor(&self, s: usize) -> f32 {
+        match self.halves.is_empty() {
+            true => self.factors[s],
+            false => crate::gguf::half(&self.halves[s].to_le_bytes()),
+        }
+    }
+
     /// The weight divided by its factor, if there is no offset.
     fn level(&self, b: usize, i: usize) -> i32 {
         let low = if self.low.is_empty() { 0 } else { nibble(&self.low, b, i) };
@@ -864,8 +921,8 @@ impl Packed {
     /// Weight `i` of block `b`, where the block's factor and offset are at `s`.
     fn weight(&self, b: usize, i: usize, s: usize) -> f32 {
         match self.offsets.is_empty() {
-            true => self.level(b, i) as f32 * self.factors[s],
-            false => self.value(b, i) as f32 * self.factors[s] - self.offsets[s],
+            true => self.level(b, i) as f32 * self.factor(s),
+            false => self.value(b, i) as f32 * self.factor(s) - self.offsets[s],
         }
     }
 
@@ -876,6 +933,9 @@ impl Packed {
             for row in list.chunks_exact_mut(blocks) {
                 row.chunks_mut(8).for_each(reorder);
             }
+        }
+        for row in self.halves.chunks_exact_mut(blocks) {
+            row.chunks_mut(8).for_each(reorder);
         }
         for pair in self.high.chunks_exact_mut(2) {
             let (a, b) = (pair[0], pair[1]);
@@ -965,18 +1025,38 @@ impl Matrix {
     }
 
     /// For 8-bit weights split in halves: twice a first guess at out = self * x for
-    /// every x, from the high halves only. Each guess is off by at most 7.5 times the
-    /// block's factor times the sum of |x| over the block, and usually far less.
+    /// every x, from the top 2 bits of each weight if `add_quarters` kept them, else
+    /// from the high halves. Each guess is off by at most 31.5 (7.5 from the high
+    /// halves) times the block's factor times the sum of |x| over the block, and
+    /// usually far less.
     pub fn guess_many(&self, xs: &[Quantized], out: &mut [f32]) {
         let p = self.packed.as_ref().filter(|p| !p.low.is_empty()).expect("weights split in halves");
         if !avx2() {
             return self.apply_packed(p, xs, out); // exact is a fine guess
         }
+        if !p.quarters.is_empty() {
+            // The top 2 bits t of v + 128: factor * (64 t - 128 + 31.5) * 2
+            return self.pass(p, &p.quarters, [128, 193], false, xs, 0..self.rows, out);
+        }
         // factor * (16 h + 7.5) * 2 = factor * (32 q - 241), with h = q - 8
         self.pass(p, &p.nibbles, [32, 241], false, xs, 0..self.rows, out);
     }
 
-    /// out[r] = row r * x for the rows listed, others untouched.
+    /// For 8-bit weights split in halves: keeps the top 2 bits of each weight as
+    /// well, so `guess_many` reads a quarter of the bytes. Costs an eighth more memory.
+    pub fn add_quarters(&mut self) {
+        let Some(p) = self.packed.as_mut().filter(|p| !p.low.is_empty()) else { return };
+        let mut quarters = vec![0u8; p.nibbles.len() / 2];
+        let nibbles = &p.nibbles;
+        for_pieces(&mut quarters, SHARE, |first, piece| {
+            for (i, q) in piece.iter_mut().enumerate() {
+                *q = quarter(nibbles, first + i);
+            }
+        });
+        p.quarters = quarters;
+    }
+
+    /// out[r] = row r * x for the rows listed, each at most once; others untouched.
     pub fn apply_rows(&self, x: &Quantized, rows: &[u32], out: &mut [f32]) {
         let p = self.packed.as_ref().filter(|p| !p.low.is_empty()).expect("weights split in halves");
         if !avx2() {
@@ -985,15 +1065,19 @@ impl Matrix {
             return rows.iter().for_each(|&r| out[r as usize] = all[r as usize]);
         }
         assert!(x.len == self.cols && out.len() == self.rows);
-        // On this core only: a few hundred rows are not worth waking the others.
-        for &r in rows {
-            let r = r as usize;
-            for (nibbles, times, add) in [(&p.nibbles, p.times, false), (&p.low, [1, 0], true)] {
-                let args = self.args(p, nibbles, times, add, x, r, 1, &mut out[r]);
-                // SAFETY: `args` checked the sizes, and `out[r]` is the one value written.
-                unsafe { rustos_llm_matvec4(&args) };
+        assert!(rows.iter().all(|&r| (r as usize) < self.rows));
+        // A couple of thousand rows, so on every core: each piece reads about `SHARE` bytes.
+        let (shared, mut list) = (Shared(out.as_mut_ptr()), vec![(); rows.len()]);
+        for_pieces(&mut list, SHARE.div_ceil(self.cols), |first, piece| {
+            for &r in &rows[first..first + piece.len()] {
+                for (nibbles, times, add) in [(&p.nibbles, p.times, false), (&p.low, [1, 0], true)] {
+                    let args = self.args(p, nibbles, times, add, x, r as usize, 1, shared.at(r as usize));
+                    // SAFETY: `args` checked the sizes, and `out[r]` is the one value
+                    // written; rows are listed once each, so pieces never share one.
+                    unsafe { rustos_llm_matvec4(&args) };
+                }
             }
-        }
+        });
     }
 
     /// The assembly's arguments for `rows` rows from `row` on, writing at `out`.
@@ -1001,19 +1085,29 @@ impl Matrix {
     fn args(&self, p: &Packed, nibbles: &[u8], times: [i32; 2], add: bool, x: &Quantized, row: usize, rows: usize, out: *mut f32) -> MatVec4 {
         let (blocks, cols) = (self.cols / BLOCK, self.cols);
         assert!(blocks % 4 == 0 && row + rows <= self.rows && x.len == cols);
-        assert!(nibbles.len() == self.rows * cols / 2 && p.factors.len() == self.rows * blocks);
+        // 4-bit values, or 2-bit ones for `quarters`.
+        let per_row = nibbles.len() / self.rows;
+        assert!(per_row * self.rows == nibbles.len() && (per_row == cols / 2 || per_row == cols / 4));
+        let factors = self.rows * blocks;
+        assert!(match p.offsets.is_empty() {
+            true => p.halves.len() == factors && p.factors.is_empty(),
+            false => p.factors.len() == factors && p.halves.is_empty(),
+        });
         assert!([p.high.len(), p.offsets.len()].iter().all(|&n| n == 0 || n == self.rows * blocks));
         let at = row * blocks;
         let or_null = |v: &[f32]| if v.is_empty() { core::ptr::null() } else { v[at..].as_ptr() };
         MatVec4 {
-            nibbles: nibbles[row * cols / 2..].as_ptr(),
+            nibbles: nibbles[row * per_row..].as_ptr(),
             // Fifth bits belong to `nibbles` only.
             high: if p.high.is_empty() || nibbles.as_ptr() != p.nibbles.as_ptr() {
                 core::ptr::null()
             } else {
                 p.high[at..].as_ptr()
             },
-            factors: p.factors[at..].as_ptr(),
+            factors: match p.offsets.is_empty() {
+                true => p.halves[at..].as_ptr().cast(),
+                false => p.factors[at..].as_ptr().cast(),
+            },
             offsets: or_null(&p.offsets),
             x: x.paired.as_ptr(),
             x_scales: x.ordered.as_ptr(),
@@ -1034,11 +1128,18 @@ impl Matrix {
         assert!(range.end <= self.rows && out.len() == count * xs.len());
         let out = Shared(out.as_mut_ptr());
         let mut list = vec![(); count];
-        for_pieces(&mut list, SHARE.div_ceil(self.cols / 2), |first, piece| {
+        let two_bit = nibbles.len() == self.rows * self.cols / 4;
+        let row_bytes = nibbles.len() / self.rows;
+        for_pieces(&mut list, SHARE.div_ceil(row_bytes), |first, piece| {
             for (j, x) in xs.iter().enumerate() {
                 let args = self.args(p, nibbles, times, add, x, range.start + first, piece.len(), out.at(j * count + first));
                 // SAFETY: `args` checked the sizes, and pieces never share rows.
-                unsafe { rustos_llm_matvec4(&args) };
+                unsafe {
+                    match two_bit {
+                        true => rustos_llm_matvec2(&args),
+                        false => rustos_llm_matvec4(&args),
+                    }
+                }
             }
         });
     }
@@ -1052,10 +1153,10 @@ impl Matrix {
                 let (s, at, f) = (slot(b, blocks), r * blocks + b, r * blocks + slot(b, blocks));
                 let x8 = &x.data[b * BLOCK..][..BLOCK];
                 let part = match p.offsets.is_empty() {
-                    true => x8.iter().enumerate().map(|(i, &v)| p.level(at, i) * v as i32).sum::<i32>() as f32 * p.factors[f],
+                    true => x8.iter().enumerate().map(|(i, &v)| p.level(at, i) * v as i32).sum::<i32>() as f32 * p.factor(f),
                     false => {
                         let sum: i32 = x8.iter().enumerate().map(|(i, &v)| p.value(at, i) * v as i32).sum();
-                        sum as f32 * p.factors[f] - x.sums[s] as f32 * p.offsets[f]
+                        sum as f32 * p.factor(f) - x.sums[s] as f32 * p.offsets[f]
                     }
                 };
                 *o += part * x.ordered[s];
@@ -1307,13 +1408,16 @@ mod tests {
                 let mut p = Packed {
                     nibbles: (0..n / 2).map(|_| (rng.uniform().to_bits() >> 3) as u8).collect(),
                     high: if high { (0..n / BLOCK).map(|_| rng.uniform().to_bits().wrapping_mul(2654435761)).collect() } else { Vec::new() },
-                    factors: random(n / BLOCK, 0.1, 30 + blocks as u64),
+                    factors: if offsets { random(n / BLOCK, 0.1, 30 + blocks as u64) } else { Vec::new() },
+                    // Half floats from 2^-14 to below 2^-3, either sign.
+                    halves: if offsets { Vec::new() } else { (0..n / BLOCK).map(|_| 0x0400 + (rng.uniform().to_bits() >> 9) as u16 % 0x2C00 | (rng.uniform().to_bits() & 0x8000) as u16).collect() },
                     offsets: if offsets { random(n / BLOCK, 0.5, 40) } else { Vec::new() },
                     low: if low { (0..n / 2).map(|_| (rng.uniform().to_bits() >> 5) as u8).collect() } else { Vec::new() },
+                    quarters: Vec::new(),
                     times,
                 };
                 p.arrange(blocks);
-                let m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: Some(p) };
+                let mut m = Matrix { rows, cols, data: Vec::new(), scales: Vec::new(), packed: Some(p) };
                 let (mut fast, mut slow) = (Quantized::new(cols), Quantized::new(cols));
                 let src = random(cols, 3.0, 50);
                 fast.set_with(&src, true);
@@ -1323,16 +1427,36 @@ mod tests {
                 m.apply_many(core::slice::from_ref(&fast), &mut a);
                 m.packed_plain(m.packed.as_ref().unwrap(), &fast, &mut b);
                 close(&a, &b, 1e-4);
-                if low {
-                    // Guesses stay within their bound, and chosen rows are exact.
+                // Guesses from the high halves, then from the top 2 bits, stay within
+                // their bound (half the range the dropped bits cover), and chosen rows are exact.
+                for (quarters, error) in [(false, 7.5), (true, 31.5)].into_iter().filter(|_| low) {
+                    if quarters {
+                        m.add_quarters();
+                    }
                     let mut guess = vec![0.0; rows];
                     m.guess_many(core::slice::from_ref(&fast), &mut guess);
                     let p = m.packed.as_ref().unwrap();
+                    if quarters {
+                        // Exactly the sum the assembly is meant to make.
+                        let plain: Vec<f32> = (0..rows)
+                            .map(|r| {
+                                (0..blocks)
+                                    .map(|b| {
+                                        let x8 = &fast.data[b * BLOCK..][..BLOCK];
+                                        let t: i32 = (0..BLOCK).map(|i| (p.level(r * blocks + b, i) + 128 >> 6) * x8[i] as i32).sum();
+                                        let sum: i32 = x8.iter().map(|&v| v as i32).sum();
+                                        (128 * t - 193 * sum) as f32 * p.factor(r * blocks + slot(b, blocks)) * fast.scales[b]
+                                    })
+                                    .sum()
+                            })
+                            .collect();
+                        close(&guess, &plain, 1e-4);
+                    }
                     for r in 0..rows {
                         let bound: f32 = (0..blocks)
                             .map(|b| {
                                 let l1: i32 = fast.data[b * BLOCK..][..BLOCK].iter().map(|v| (*v as i32).abs()).sum();
-                                7.5 * p.factors[r * blocks + slot(b, blocks)].abs() * fast.scales[b] * l1 as f32
+                                error * p.factor(r * blocks + slot(b, blocks)).abs() * fast.scales[b] * l1 as f32
                             })
                             .sum();
                         assert!((guess[r] / 2.0 - a[r]).abs() <= bound * 1.001 + 1e-4, "row {r}: {} {} {bound}", guess[r] / 2.0, a[r]);

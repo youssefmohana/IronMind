@@ -101,8 +101,9 @@ fn avx2_usable() -> bool {
             return false;
         }
         let c = __cpuid(1).ecx;
-        let (fma, osxsave, avx) = (c >> 12 & 1, c >> 27 & 1, c >> 28 & 1);
-        if fma & osxsave & avx == 0 {
+        // F16C (half floats) comes with every AVX2 processor; the model engine uses it.
+        let (fma, osxsave, avx, f16c) = (c >> 12 & 1, c >> 27 & 1, c >> 28 & 1, c >> 29 & 1);
+        if fma & osxsave & avx & f16c == 0 {
             return false;
         }
         let xcr0: u32;
