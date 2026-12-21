@@ -106,11 +106,18 @@ fn run_command(line: &str, out: &mut String) -> Result<(), &'static str> {
         None => {}
         Some("run") => submit(words, out)?,
         Some("chat") => {
-            let path = match words.next() {
-                Some(p) => p.into(),
+            let (mut path, mut seed) = (None, None);
+            while let Some(w) = words.next() {
+                match w {
+                    "--seed" => seed = Some(words.next().and_then(|n| n.parse().ok()).filter(|&n| n != 0).ok_or("--seed needs a number above 0")?),
+                    p => path = Some(p.into()),
+                }
+            }
+            let path = match path {
+                Some(p) => p,
                 None => chat::first_model()?,
             };
-            let (id, mem) = chat::start(&path)?;
+            let (id, mem) = chat::start(&path, seed)?;
             say!(out, "job {id} loads {path}, using up to {} MB", mem.div_ceil(1 << 20));
         }
         Some("app") => {

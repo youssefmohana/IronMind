@@ -8,7 +8,6 @@ use crate::{jobs, log, storage};
 use ai::admit::Priority;
 use alloc::string::String;
 use core::fmt::Write;
-use llm::{End, Settings, Step};
 use ui::{Chat, ChatState};
 
 /// Longest conversation, in tokens.
@@ -17,17 +16,13 @@ pub const FOLDER: &str = "/models";
 const QUESTION: usize = 1000;
 /// Most agents answered at once by `agents`.
 pub const AGENTS: usize = 8;
-/// What `agents` asks, in turn. The benchmark asks Linux the same.
-const AGENT_QUESTIONS: [&str; 3] = [
-    "What is the capital of France?",
-    "Write a Python function that reverses a string.",
-    "Explain what a hash table is in two sentences.",
-];
 
 struct Shared {
     /// What the desktop shows.
     view: Chat,
     path: Text,
+    /// Sampling seed, or 0 for one from the clock.
+    seed: u64,
     question: [u8; QUESTION],
     /// 0 when there is no question.
     question_len: usize,
@@ -49,6 +44,7 @@ static STARTING: Global<()> = Global::new(());
 static CHAT: Global<Shared> = Global::new(Shared {
     view: Chat::EMPTY,
     path: Text::EMPTY,
+    seed: 0,
     question: [0; QUESTION],
     question_len: 0,
     echo: false,
@@ -60,7 +56,8 @@ static CHAT: Global<Shared> = Global::new(Shared {
 });
 
 /// Load a model. Returns the job's number and its memory budget.
-pub fn start(path: &str) -> Result<(u32, usize), &'static str> {
+/// `seed` makes answers repeatable, as for comparing systems; `None` varies them.
+pub fn start(path: &str, seed: Option<u64>) -> Result<(u32, usize), &'static str> {
     let short = Text::new(format_args!("{path}"));
     if short.as_str() != path {
         return Err("the file name is too long or has special characters");
@@ -71,6 +68,8 @@ pub fn start(path: &str) -> Result<(u32, usize), &'static str> {
     }
     // Room for every agent's conversation: memory grows with the context alone.
     let mem = llm::memory_needed(&mut storage::File::open(path)?, CONTEXT * AGENTS)?;
+    // The program that holds it: its code, stacks and the margin its heap leaves.
+    let mem = mem + mem / 15 + (8 << 20);
     // Nothing may come between the check and the new job.
     let id = STARTING.with(|()| {
         if active() {
@@ -78,7 +77,7 @@ pub fn start(path: &str) -> Result<(u32, usize), &'static str> {
         }
         let id = sched::submit(jobs::Kind::Chat, Priority::High, mem)?;
         CHAT.with(|c| {
-            (c.path, c.question_len, c.stop, c.forget) = (short, 0, false, false);
+            (c.path, c.seed, c.question_len, c.stop, c.forget) = (short, seed.unwrap_or(0), 0, false, false);
             (c.view.job, c.view.state) = (id, ChatState::Waiting);
             (c.view.tokens, c.view.limit, c.view.speed) = (0, 0, 0);
             c.view.clear();
@@ -198,152 +197,178 @@ pub fn forget() {
     sched::wake_job(job);
 }
 
-/// The job itself.
+/// The job itself: the `chat` program, in user mode. It holds the model in its
+/// own memory and reaches the conversation here through `call`.
 pub fn run(id: u32) -> Text {
-    let path = CHAT.with(|c| c.path);
-    let set = |state| CHAT.with(|c| c.view.state = state);
-    set(ChatState::Loading(0));
-    let start = cpu::tsc();
-    let loaded = storage::File::open(path.as_str()).and_then(|mut file| {
-        let progress = |percent| set(ChatState::Loading(percent as u8));
-        let chat = llm::Chat::load(&mut file, CONTEXT, Settings::new(cpu::tsc()), progress)?;
-        file.finish()?;
-        Ok(chat)
-    });
-    let mut chat = match loaded {
-        Ok(c) => c,
-        Err(e) => return Text::new(format_args!("could not load {}: {e}", path.as_str())),
-    };
-    chat.set_clock(|| cpu::micros_since(0));
-    let mut ms = Some(cpu::micros_since(start) / 1000);
-
-    let mut question = [0; QUESTION];
-    loop {
-        CHAT.with(|c| {
-            let (used, limit) = chat.usage();
-            (c.view.tokens, c.view.limit) = (used as u32, limit as u32);
-            if c.question_len == 0 && !c.forget && c.agents == 0 {
-                c.view.state = ChatState::Ready;
-            }
-        });
-        // Only now, so that a question asked as soon as this appears is taken.
-        if let Some(ms) = ms.take() {
-            log!("[job {id}] {} is ready after {}.{} s", path.as_str(), ms / 1000, ms % 1000 / 100);
-        }
-        sched::block_unless(|| CHAT.with(|c| c.question_len > 0 || c.forget || c.agents > 0));
-        let agents = CHAT.with(|c| c.agents);
-        if agents > 0 {
-            let done = run_agents(&mut chat, agents);
-            CHAT.with(|c| (c.agents, c.agents_done) = (0, Some(done)));
-            continue;
-        }
-        let (forget, len, echo) = CHAT.with(|c| {
-            if c.forget {
-                // This also drops a question that came before.
-                (c.forget, c.question_len) = (false, 0);
-                c.view.clear();
-                return (true, 0, false);
-            }
-            question = c.question;
-            (false, core::mem::take(&mut c.question_len), c.echo)
-        });
-        if forget {
-            chat.reset();
-        } else if let Ok(text) = core::str::from_utf8(&question[..len]) {
-            if len > 0 {
-                answer(&mut chat, text, echo);
-            }
-        }
-    }
+    let (path, seed) = CHAT.with(|c| (c.path, c.seed));
+    let seed = if seed == 0 { cpu::tsc() | 1 } else { seed };
+    LOAD.with(|l| *l = Load { file: None, start: cpu::tsc(), logged: false });
+    crate::windows::run(id, &alloc::format!("chat {} {} {seed}", path.as_str(), CONTEXT * AGENTS), crate::windows::CHAT)
 }
 
-fn answer(chat: &mut llm::Chat, question: &str, echo: bool) {
-    let (asked, mut first, mut wait, mut count) = (cpu::tsc(), 0, 0, 0u64);
-    let mut lines = Lines(Text::EMPTY);
-    // Tokens per second, times 10. The first one belongs to the question.
-    let speed = |first: u64, count: u64| (count - 1) * 10_000_000 / cpu::micros_since(first).max(1);
-    let end = chat.ask(question, |step| {
-        match step {
-            Step::Reading(done, total) => {
-                CHAT.with(|c| c.view.state = ChatState::Reading((done * 100 / total) as u8));
-            }
-            Step::Text(bytes) => {
-                if count == 0 {
-                    first = cpu::tsc();
-                    wait = cpu::micros_since(asked) / 1000;
+/// The model file while the program reads it, and when loading began.
+struct Load {
+    file: Option<storage::File>,
+    start: u64,
+    logged: bool,
+}
+
+static LOAD: Global<Load> = Global::new(Load { file: None, start: 0, logged: false });
+static ECHO: Global<Lines> = Global::new(Lines(Text::EMPTY));
+
+/// What the chat program asks for, `op` being one of these; see `programs/src/chat.rs`.
+pub mod op {
+    /// open() -> the model file's size.
+    pub const OPEN: u64 = 0;
+    /// read(buffer, len): the next bytes of the model.
+    pub const READ: u64 = 1;
+    /// next(question, used | limit << 32) -> what to do: QUESTION | len << 8,
+    /// FORGET, or AGENTS | n << 8. Waits until there is something.
+    pub const NEXT: u64 = 2;
+    /// reading(percent): reading the question.
+    pub const READING: u64 = 3;
+    /// text(bytes, len, speed): more of the answer, at speed tokens/s times 10.
+    pub const TEXT: u64 = 4;
+    /// stop(take) -> 1 if the answer should end.
+    pub const STOP: u64 = 5;
+    /// answered(count | wait << 32, speed, end): the answer is over.
+    pub const ANSWERED: u64 = 6;
+    /// agents_done(text, len).
+    pub const AGENTS_DONE: u64 = 7;
+    pub const QUESTION: u64 = 1;
+    pub const FORGET: u64 = 2;
+    pub const AGENTS: u64 = 3;
+}
+
+/// Why a call from the chat program could not be served. `Load` ends the job
+/// as done with that result, as when the kernel loaded models itself.
+pub enum Refused {
+    Load(Text),
+    Bad(&'static str),
+}
+
+/// A call from the chat program, job `id`, with its arguments. `slow` runs work
+/// that may wait. `memory` checks that a range is the program's own.
+pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) -> bool, slow: &dyn Fn(&mut dyn FnMut())) -> Result<u64, Refused> {
+    if CHAT.with(|s| s.view.job) != id {
+        return Err(Refused::Bad("is not the chat job"));
+    }
+    let path = CHAT.with(|s| s.path);
+    let failed = |e: &str| Refused::Load(Text::new(format_args!("could not load {}: {e}", path.as_str())));
+    let bytes = |at: u64, len: u64| -> Result<&'static mut [u8], Refused> {
+        if !memory(at, len) {
+            return Err(Refused::Bad("passed the chat an address outside its memory"));
+        }
+        // SAFETY: the range is the program's own, and stays while it runs.
+        Ok(unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len as usize) })
+    };
+    let set = |state| CHAT.with(|s| s.view.state = state);
+    match op {
+        op::OPEN => {
+            set(ChatState::Loading(0));
+            let mut opened = Err("");
+            slow(&mut || opened = storage::File::open(path.as_str()));
+            let file = opened.map_err(failed)?;
+            let size = llm::Source::size(&file);
+            LOAD.with(|l| l.file = Some(file));
+            Ok(size)
+        }
+        op::READ => {
+            let buf = bytes(a, b)?;
+            let mut file = LOAD.with(|l| l.file.take()).ok_or(Refused::Bad("read a model it did not open"))?;
+            let mut read = Ok(());
+            slow(&mut || read = llm::Source::read(&mut file, buf));
+            read.map_err(failed)?;
+            let (at, size) = (file.position(), llm::Source::size(&file));
+            set(ChatState::Loading((at * 100 / size.max(1)) as u8));
+            // Once all is read, the checksum and any pin have been checked.
+            LOAD.with(|l| l.file = (at < size).then_some(file));
+            Ok(0)
+        }
+        op::NEXT => {
+            let question = bytes(a, QUESTION as u64)?;
+            CHAT.with(|s| {
+                (s.view.tokens, s.view.limit) = (b as u32, (b >> 32) as u32);
+                if s.question_len == 0 && !s.forget && s.agents == 0 {
+                    s.view.state = ChatState::Ready;
                 }
-                count += 1;
-                let speed = speed(first, count) as u32;
-                CHAT.with(|c| {
-                    (c.view.state, c.view.speed) = (ChatState::Writing, speed);
-                    c.view.push(bytes);
+            });
+            // Only now, so that a question asked as soon as this appears is taken.
+            let first = LOAD.with(|l| (!core::mem::replace(&mut l.logged, true)).then(|| cpu::micros_since(l.start) / 1000));
+            if let Some(ms) = first {
+                log!("[job {id}] {} is ready after {}.{} s", path.as_str(), ms / 1000, ms % 1000 / 100);
+            }
+            slow(&mut || sched::block_unless(|| CHAT.with(|s| s.question_len > 0 || s.forget || s.agents > 0)));
+            Ok(CHAT.with(|s| {
+                if s.agents > 0 {
+                    return op::AGENTS | (s.agents as u64) << 8;
+                }
+                if s.forget {
+                    // This also drops a question that came before.
+                    (s.forget, s.question_len) = (false, 0);
+                    s.view.clear();
+                    return op::FORGET;
+                }
+                let len = core::mem::take(&mut s.question_len);
+                question[..len].copy_from_slice(&s.question[..len]);
+                op::QUESTION | (len as u64) << 8
+            }))
+        }
+        op::READING => {
+            set(ChatState::Reading(a.min(100) as u8));
+            Ok(0)
+        }
+        op::TEXT => {
+            let text = bytes(a, b)?;
+            let echo = CHAT.with(|s| {
+                (s.view.state, s.view.speed) = (ChatState::Writing, c as u32);
+                s.view.push(text);
+                s.echo
+            });
+            if echo {
+                ECHO.with(|e| e.add(text));
+            }
+            Ok(0)
+        }
+        op::STOP => Ok(CHAT.with(|s| if a != 0 { core::mem::take(&mut s.stop) } else { s.stop }) as u64),
+        op::ANSWERED => {
+            let (count, wait, speed) = (a & 0xFFFF_FFFF, a >> 32, b);
+            let echo = CHAT.with(|s| {
+                s.last = (count, speed, wait);
+                s.echo
+            });
+            if echo {
+                ECHO.with(|e| e.flush());
+            }
+            let note = match c {
+                0 => None,
+                1 => Some("Stopped."),
+                _ => Some("This conversation is full. Start a new one to go on."),
+            };
+            if let Some(note) = note {
+                CHAT.with(|s| {
+                    s.view.begin(Chat::NOTE);
+                    s.view.push(note.as_bytes());
                 });
                 if echo {
-                    lines.add(bytes);
+                    log!("[chat] ({note})");
                 }
             }
+            if echo {
+                log!("[chat] {count} tokens, {}.{} per second", speed / 10, speed % 10);
+            }
+            Ok(0)
         }
-        !CHAT.with(|c| core::mem::take(&mut c.stop))
-    });
-    lines.flush();
-    CHAT.with(|c| c.last = (count, if count > 1 { speed(first, count) } else { 0 }, wait));
-    let note = match end {
-        End::Finished => None,
-        End::Stopped => Some("Stopped."),
-        End::Full => Some("This conversation is full. Start a new one to go on."),
-    };
-    if let Some(note) = note {
-        CHAT.with(|c| {
-            c.view.begin(Chat::NOTE);
-            c.view.push(note.as_bytes());
-        });
-        if echo {
-            log!("[chat] ({note})");
+        op::AGENTS_DONE => {
+            let text = core::str::from_utf8(bytes(a, b.min(96))?).unwrap_or("(not text)");
+            let text = Text::new(format_args!("{text}"));
+            log!("[agents] {}", text.as_str());
+            CHAT.with(|s| (s.agents, s.agents_done) = (0, Some(text)));
+            Ok(0)
         }
-    }
-    if echo {
-        let speed = if count > 1 { speed(first, count) } else { 0 };
-        log!("[chat] {count} tokens, {}.{} per second", speed / 10, speed % 10);
+        _ => Err(Refused::Bad("made an unknown chat call")),
     }
 }
-
-/// Answers `n` of `AGENT_QUESTIONS` at once and logs, per agent, when its first
-/// word came, when it finished and a checksum of its answer, to compare with the
-/// same agents elsewhere.
-fn run_agents(chat: &mut llm::Chat, n: usize) -> Text {
-    let questions: alloc::vec::Vec<&str> = (0..n).map(|i| AGENT_QUESTIONS[i % AGENT_QUESTIONS.len()]).collect();
-    let start = cpu::tsc();
-    let (mut first, mut done, mut count, mut sum) = ([0u64; AGENTS], [0u64; AGENTS], [0u64; AGENTS], [FNV; AGENTS]);
-    // The seed the benchmark gives Linux, so the answers can be compared.
-    let ends = chat.ask_all(&questions, 1, |i, bytes| {
-        let now = cpu::micros_since(start);
-        if count[i] == 0 {
-            first[i] = now;
-        }
-        (done[i], count[i]) = (now, count[i] + 1);
-        sum[i] = bytes.iter().fold(sum[i], |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        count[i] < 300 && !CHAT.with(|c| c.stop)
-    });
-    let total = cpu::micros_since(start).max(1);
-    for i in 0..n {
-        log!(
-            "[agent {i}] {:?}, first word after {} ms, done after {} ms, {} tokens, answer {:016x}",
-            ends[i],
-            first[i] / 1000,
-            done[i] / 1000,
-            count[i],
-            sum[i]
-        );
-    }
-    let tokens: u64 = count.iter().sum();
-    let rate = tokens * 10_000_000 / total;
-    let text = Text::new(format_args!("{n} agents: {tokens} tokens in {} ms, {}.{} tokens/s in all", total / 1000, rate / 10, rate % 10));
-    log!("[agents] {}", text.as_str());
-    text
-}
-
-/// FNV-1a's starting value.
-const FNV: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// Splits an answer into system messages.
 struct Lines(Text);

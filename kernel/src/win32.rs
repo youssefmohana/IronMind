@@ -13,7 +13,7 @@ use crate::windows::{output, slow, Program};
 use crate::{cpu, storage};
 
 /// (library, function) for each kernel call number.
-pub const FUNCTIONS: [(&str, &str); 46] = {
+pub const FUNCTIONS: [(&str, &str); 46 + crate::win32_rt::FUNCTIONS.len()] = {
     const K: &str = "kernel32.dll";
     [
         (K, "GetStdHandle"), (K, "WriteFile"), (K, "ExitProcess"), (K, "ReadFile"),
@@ -28,6 +28,19 @@ pub const FUNCTIONS: [(&str, &str); 46] = {
         (K, "InitializeCriticalSectionEx"), (K, "EnterCriticalSection"), (K, "LeaveCriticalSection"), (K, "DeleteCriticalSection"),
         (K, "IsDebuggerPresent"), (K, "SetUnhandledExceptionFilter"), (K, "GetModuleHandleA"), (K, "GetModuleHandleW"),
         (K, "GetSystemTimeAsFileTime"), (K, "GetCommandLineA"),
+        // The rest are in `win32_rt`, in its order.
+        (K, "RtlCaptureContext"), (K, "RtlLookupFunctionEntry"), (K, "RtlVirtualUnwind"), (K, "UnhandledExceptionFilter"), 
+        (K, "GetStartupInfoW"), (K, "IsProcessorFeaturePresent"), (K, "TerminateProcess"), (K, "InitializeSListHead"), 
+        (K, "WriteConsoleW"), (K, "RtlUnwindEx"), (K, "FreeLibrary"), (K, "GetProcAddress"), 
+        (K, "LoadLibraryExW"), (K, "EncodePointer"), (K, "DecodePointer"), (K, "RaiseException"), 
+        (K, "RtlPcToFileHeader"), (K, "GetModuleHandleExW"), (K, "GetModuleFileNameW"), (K, "GetCommandLineW"), 
+        (K, "FlsAlloc"), (K, "FlsGetValue"), (K, "FlsSetValue"), (K, "FlsFree"), 
+        (K, "VirtualProtect"), (K, "CompareStringW"), (K, "LCMapStringW"), (K, "GetFileType"), 
+        (K, "FindClose"), (K, "FindFirstFileExW"), (K, "FindNextFileW"), (K, "IsValidCodePage"), 
+        (K, "GetACP"), (K, "GetOEMCP"), (K, "GetCPInfo"), (K, "MultiByteToWideChar"), 
+        (K, "WideCharToMultiByte"), (K, "GetEnvironmentStringsW"), (K, "FreeEnvironmentStringsW"), (K, "SetEnvironmentVariableW"), 
+        (K, "SetStdHandle"), (K, "GetStringTypeW"), (K, "GetConsoleOutputCP"), (K, "GetConsoleMode"), 
+        (K, "SetFilePointerEx"), (K, "ReadConsoleW"), (K, "SetEndOfFile"),
     ]
 };
 pub const EXIT_PROCESS: u64 = 2;
@@ -277,8 +290,34 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
             0
         }
         "GetCommandLineA" => p.command_line as u64,
-        _ => return Err("called an unknown kernel function"),
+        _ => return crate::win32_rt::call(p, name, frame),
     })
+}
+
+impl Program {
+    /// Zeroed memory from the program's heap.
+    pub fn alloc_zeroed(&mut self, size: usize) -> Option<usize> {
+        alloc(self, size, 16)
+    }
+
+    /// The command line as UTF-16, made once on the program's heap.
+    pub fn command_line_wide(&mut self) -> Option<usize> {
+        if self.command_line_wide == 0 {
+            let line = unsafe { core::ffi::CStr::from_ptr(self.command_line as *const core::ffi::c_char) };
+            let units: alloc::vec::Vec<u16> = line.to_string_lossy().encode_utf16().chain([0]).collect();
+            let at = alloc(self, 2 * units.len(), 16)?;
+            unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), at as *mut u16, units.len()) };
+            self.command_line_wide = at;
+        }
+        Some(self.command_line_wide)
+    }
+
+    /// End file `h` where its position is.
+    pub fn truncate_file(&mut self, h: u64) -> Option<()> {
+        let f = self.files[file(self, h)?].as_mut()?;
+        (f.len, f.changed) = (f.pos.min(f.len), true);
+        Some(())
+    }
 }
 
 /// The program's TlsSlots entry `i`, in its thread block.

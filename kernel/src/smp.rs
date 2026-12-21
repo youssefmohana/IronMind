@@ -218,9 +218,86 @@ pub fn cores() -> u32 {
 /// Take back the work of a task that was stopped. Call before its memory is freed.
 pub fn abandon(task: usize) {
     if OWNER.load(SeqCst) == task + 1 {
+        // Helpers on a visit to its program come back at their next tick.
+        ABORT.store(true, SeqCst);
         close();
+        ABORT.store(false, SeqCst);
         OWNER.store(0, SeqCst);
     }
+}
+
+/// A program's shared work: each helper that joins runs `entry(argument)` in
+/// ring 3 on its own stack, and the program hands out the parts itself.
+static VISIT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Why a visit ended badly, for the owner: 0, or `FAULT + vector`, or `CALLED`,
+/// `TOO_LONG`, `STOPPED`.
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static ABORT: AtomicBool = AtomicBool::new(false);
+static VISIT_START: [AtomicU64; MAX_HELPERS + 1] = [const { AtomicU64::new(0) }; MAX_HELPERS + 1];
+pub const DONE: u64 = 1;
+pub const FAULT: u64 = 0x100;
+pub const CALLED: u64 = 2;
+pub const TOO_LONG: u64 = 3;
+pub const STOPPED: u64 = 4;
+/// A visit's longest time. Parts of one product take milliseconds; a program
+/// that loops in its part loses its job, and the helper comes back.
+const VISIT_US: u64 = 10_000_000;
+
+/// Open shared work for the current task's program, `stack` bytes of stack per
+/// core starting at `stacks`, core n's at the top of the nth. False if another
+/// task shares work now: then the program does all of it itself.
+pub fn share_program(entry: u64, argument: u64, stacks: u64, stack: u64) -> bool {
+    let me = sched::current() + 1;
+    if STARTED.load(SeqCst) == 0 || OWNER.compare_exchange(0, me, SeqCst, SeqCst).is_err() {
+        return false;
+    }
+    for (slot, v) in VISIT.iter().zip([entry, argument, stacks, stack]) {
+        slot.store(v, SeqCst);
+    }
+    FAILED.store(0, SeqCst);
+    let work: Work<'static> = &visit_part;
+    let raw: [usize; 2] = unsafe { core::mem::transmute(work) };
+    WORK[0].store(raw[0], SeqCst);
+    WORK[1].store(raw[1], SeqCst);
+    // One visit per helper; each takes parts until the program has none left.
+    PARTS.store(STARTED.load(SeqCst) as usize, SeqCst);
+    NEXT.store(0, SeqCst);
+    OPEN.store(COUNT.fetch_add(1, SeqCst) + 1, SeqCst);
+    if ASLEEP.load(SeqCst) > 0 {
+        interrupts::wake_others();
+    }
+    true
+}
+
+/// Close the current task's shared work once every visit is over. Returns why
+/// one ended badly, or 0.
+pub fn finish_program() -> u64 {
+    if OWNER.load(SeqCst) != sched::current() + 1 {
+        return 0;
+    }
+    close();
+    OWNER.store(0, SeqCst);
+    FAILED.swap(0, SeqCst)
+}
+
+fn visit_part(_: usize) {
+    let core = cpu::core();
+    let [entry, argument, stacks, stack] = VISIT.each_ref().map(|v| v.load(SeqCst));
+    let top = stacks + (core as u64 + 1) * stack;
+    VISIT_START[core].store(cpu::tsc(), SeqCst);
+    // As if called: 32 bytes of shadow space and a return address.
+    let why = user::visit(entry, argument, top - 40);
+    if why != DONE {
+        let _ = FAILED.compare_exchange(0, why, SeqCst, SeqCst);
+    }
+}
+
+/// For a tick or other interrupt on a core on a visit: whether to end it now.
+pub fn visit_over() -> Option<u64> {
+    if ABORT.load(SeqCst) {
+        return Some(STOPPED);
+    }
+    (cpu::micros_since(VISIT_START[cpu::core()].load(SeqCst)) > VISIT_US).then_some(TOO_LONG)
 }
 
 /// Let the helpers run tasks. Call once the scheduler and user mode are set up.

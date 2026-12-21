@@ -252,6 +252,16 @@ Three questions per run, four runs each, medians. Both use the same settings, so
 
 In the three runs the laptop left alone, IronMind loaded in 0.4 to 0.5 s and answered at 28 to 32 tokens/s, Linux at 0.4 to 0.6 s and 29 to 34. Within this laptop's noise, the two now tie.
 
+**The same race, fair on both sides.** The table above puts IronMind in a virtual machine inside WSL2, and Linux in WSL2 itself. [`tools/race.py`](tools/race.py) now adds a third run: the kernel WSL2 runs on, booted in the same QEMU with KVM as IronMind (8 cores, in Docker), with the same chat program, built static, and the model in its initramfs. The chat now runs as a program in user mode on IronMind, and both sides use a fixed seed, so all three gave the same answers in every run. Four runs each, medians:
+
+| 8 cores | Loading | First word | Answers |
+|---|---|---|---|
+| Linux in WSL2 | 0.45 s | 0.19 s | 34.6 tokens/s |
+| Linux in the same virtual machine as IronMind | **0.40 s** | **0.18 s** | **41.5** tokens/s |
+| IronMind, chat in user mode, with the desktop | 0.55 s | 0.20 s | 35.6 tokens/s |
+
+Linux in the virtual machine is ahead: about 15% faster answers, steadier from answer to answer (39 to 45 tokens/s, IronMind 25 to 44), and a faster load. IronMind's slow answers come in runs; finding why is the next step.
+
 What changed during this work, on IronMind:
 
 ```text
@@ -383,9 +393,9 @@ Earlier rounds, all still in place:
 - Network only through the virtio card that virtual machines have, and only `http://` (no HTTPS yet). No USB. Sound only on AC97 cards, which virtual machines have and current PCs do not.
 - One NVMe disk, used whole, without partitions. Windows and Linux cannot read it directly; use `disk.sh`.
 - No GPU yet; see [the plan](#gpus-the-plan).
-- All tasks share one processor core. Only matrix math uses the others.
-- Windows programs: console programs, with 46 kernel32 functions (output, files, heap, virtual memory, thread-local storage, time). Tested with a Windows program built by Rust's linker; programs built with MSVC and MinGW import more, mostly from their C runtimes. Word, PowerPoint and other programs with windows need a real Windows in a virtual machine, which IronMind cannot host yet.
-- `hog` and `spin` run in user mode; `train`, `infer`, `bench` and `chat` still share the kernel's address space. Budgets limit what they allocate, but a faulty one could still write over kernel memory.
+- Up to 8 processor cores are used. A program's shared work runs on every core that has no task of its own; only one program at a time can share its work, and the others then use their own core.
+- Windows programs: console programs, with 93 kernel32 functions (output, files, heap, virtual memory, thread-local storage, time, code pages, start-up) and a C runtime of 81 functions that stands in for ucrtbase, vcruntime140 and msvcrt (printf, memory, strings, `qsort`, files, `atexit`). Tested with C programs built by MSVC, with the C runtime in DLLs (`/MD`) and inside the program (`/MT`). MinGW programs import the same names from msvcrt, but none has been tested yet. Not there yet: exceptions (a program that throws one ends), wide-character stdio, locales, threads. Word, PowerPoint and other programs with windows need a real Windows in a virtual machine, which IronMind cannot host yet.
+- Every job runs in user mode, the language model too, cut off from kernel memory. A job's memory budget shows as used from its start, because its program gets the whole budget as its heap.
 - Chat models: Qwen2 and Qwen2.5 only, one at a time, up to 2048 tokens per conversation. They need a processor with AVX2 to be fast.
 - The shell has no background jobs (`&`), no `case` and no `awk`. `cp` handles files up to 32 MB.
 - Rights are owner and everyone else; there are no groups yet, and the desktop has no sign-in screen.
@@ -398,9 +408,9 @@ Each step needs the one before:
 
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
 - [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
-- [ ] **Faster than Linux on one chat:** loading ties at 0.5 s, and answers run at 29.2 tokens/s against Linux's 30.2. Goal: clearly ahead on both, in repeated runs.
-- [ ] **Programs:** done: system calls for programs written in Rust (the `rt` crate), and `hog` and `spin` in user mode. Left: `train`, `infer`, `bench` and `chat` in user mode.
-- [ ] **More Windows:** done: thread-local storage (TLS directory, callbacks, `TlsAlloc`), heap, virtual memory and file functions. Left: the C runtime functions that programs built with MSVC and MinGW import.
+- [ ] **Faster than Linux on one chat:** IronMind answers at 35.6 tokens/s against 34.6 for Linux in WSL2, but Linux booted in the same kind of virtual machine as IronMind answers at 41.5 and loads in 0.40 s against 0.55. Goal: clearly ahead of Linux in the same virtual machine, in repeated runs.
+- [x] **Programs:** every job is a program in user mode: `train`, `infer`, `bench`, `chat`, `hog` and `spin`, on system calls from the `rt` crate. A program can share its work with the other cores, which visit it in ring 3 on their own stacks; a part that runs over 10 s, faults or calls the kernel ends the job.
+- [x] **More Windows:** thread-local storage, heap, virtual memory and files, then the C runtime: a user-mode stand-in for ucrtbase, vcruntime140 and msvcrt that IronMind lays out beside every Windows program, and the 47 kernel32 functions MSVC's static C runtime needs. C programs built by MSVC with `/MD` and `/MT` pass the tests. Next: exceptions, and a MinGW-built test.
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
 - [ ] **Packages:** install, update and remove programs, like `pacman`.
 - [x] **Tasks on all processor cores:** jobs, shell sessions and user-mode programs run on every core, each core with its own timer, TSS and idle task, and spinlocks in place of turning interrupts off. Measured in QEMU (TCG, 4 cores): two `run spin` jobs each get 1.00 of a core, from the CPU column of `ps` against `uptime` over 6 seconds (with 1 core: 0.31 each, the desktop takes the rest). The math helpers now work only on cores that have no task.

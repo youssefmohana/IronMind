@@ -145,7 +145,7 @@ impl System for Kernel {
         chat::view(into)
     }
     fn chat_load(&mut self, path: &str) -> Result<(), String> {
-        chat::start(path)?;
+        chat::start(path, None)?;
         Ok(())
     }
     fn chat_ask(&mut self, text: &str) -> Result<(), String> {

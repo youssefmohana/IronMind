@@ -201,14 +201,9 @@ impl File {
         Ok(File { path: path.into(), version, at: 0, crc: Crc::START, pinned })
     }
 
-    /// Read what the reader left, so that the checksum and any pin are always checked.
-    pub fn finish(&mut self) -> Result<(), &'static str> {
-        let mut buf = vec![0; 256 << 10];
-        while self.at < self.version.size {
-            let n = ((self.version.size - self.at) as usize).min(buf.len());
-            llm::Source::read(self, &mut buf[..n])?;
-        }
-        Ok(())
+    /// Bytes read so far.
+    pub fn position(&self) -> u64 {
+        self.at
     }
 }
 

@@ -10,9 +10,10 @@
 
 use crate::cpu::{self, Global, MAX_CORES};
 use alloc::alloc::{alloc, Layout};
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use crate::interrupts::Frame;
 
 /// The interrupt that programs call the kernel with.
 pub const GATE: u64 = 36;
@@ -146,10 +147,25 @@ fn table(entry: u64) -> &'static mut [u64; 512] {
 /// The last-level entry for `at`, splitting large pages on the way. Memory is
 /// mapped one to one, so a table's address is where it is.
 fn leaf(at: usize, code: bool, new_table: &mut impl FnMut() -> Option<&'static mut [u64; 512]>) -> Option<&'static mut u64> {
+    let entries = walk(at, 1, code, new_table)?;
+    Some(&mut entries[at >> 12 & 511])
+}
+
+/// The 2 MB entry for `at`, if a 2 MB page maps it, splitting a 1 GB page on
+/// the way: a program's data keeps large pages, so reading its model through
+/// them costs as few TLB misses as in the kernel.
+fn large(at: usize, new_table: &mut impl FnMut() -> Option<&'static mut [u64; 512]>) -> Option<&'static mut u64> {
+    let entry = &mut walk(at, 2, false, new_table)?[at >> 21 & 511];
+    (*entry & (PRESENT | HUGE) == PRESENT | HUGE).then_some(entry)
+}
+
+/// The table of level `last - 1` that maps `at` (level 1 holds 4 KB pages),
+/// opening every level above to ring 3 and splitting large pages down to it.
+fn walk(at: usize, last: usize, code: bool, new_table: &mut impl FnMut() -> Option<&'static mut [u64; 512]>) -> Option<&'static mut [u64; 512]> {
     let cr3: u64;
     unsafe { asm!("mov {}, cr3", out(reg) cr3) };
     let mut entries = table(cr3);
-    for level in (1..4).rev() {
+    for level in (last..4).rev() {
         let entry = &mut entries[at >> (12 + 9 * level) & 511];
         if *entry & PRESENT == 0 {
             return None;
@@ -182,8 +198,10 @@ fn leaf(at: usize, code: bool, new_table: &mut impl FnMut() -> Option<&'static m
         *entry |= USER;
         entries = table(*entry);
     }
-    Some(&mut entries[at >> 12 & 511])
+    Some(entries)
 }
+
+const LARGE: usize = 2 << 20;
 
 /// Open the pages of [start, end) to ring 3, code only in [start, code_end).
 /// Tables made for split pages come from the kernel heap and stay.
@@ -197,7 +215,16 @@ pub fn open(start: usize, code_end: usize, end: usize) -> Result<(), &'static st
     };
     crate::sched::kernel_call(|| {
         edit_tables(|| {
-            for at in (start..end).step_by(PAGE) {
+            let mut at = start;
+            while at < end {
+                // Whole 2 MB pages of data stay whole.
+                if at >= code_end && at % LARGE == 0 && at + LARGE <= end {
+                    if let Some(entry) = large(at, &mut new_table) {
+                        *entry |= USER | if can_forbid { NO_EXECUTE } else { 0 };
+                        at += LARGE;
+                        continue;
+                    }
+                }
                 let entry = leaf(at, at < code_end, &mut new_table).ok_or("memory for page tables ran out")?;
                 *entry |= USER;
                 if at < code_end {
@@ -205,6 +232,7 @@ pub fn open(start: usize, code_end: usize, end: usize) -> Result<(), &'static st
                 } else if can_forbid {
                     *entry |= NO_EXECUTE;
                 }
+                at += PAGE;
             }
             Ok(())
         })
@@ -215,13 +243,23 @@ pub fn open(start: usize, code_end: usize, end: usize) -> Result<(), &'static st
 pub fn close(start: usize, end: usize) {
     let efer = unsafe { cpu::rdmsr(0xC000_0080) };
     let forbid = if efer >> 11 & 1 == 1 { NO_EXECUTE } else { 0 };
-    // Opening split every page down to 4 KB, so no table is needed here.
+    // Opening left 2 MB pages whole and split the rest down to 4 KB, so no
+    // table is needed here.
     let mut none = || None;
     edit_tables(|| {
-        for at in (start..end).step_by(PAGE) {
+        let mut at = start;
+        while at < end {
+            if at % LARGE == 0 && at + LARGE <= end {
+                if let Some(entry) = large(at, &mut none) {
+                    *entry = *entry & !USER | forbid;
+                    at += LARGE;
+                    continue;
+                }
+            }
             if let Some(entry) = leaf(at, false, &mut none) {
                 *entry = *entry & !USER | forbid;
             }
+            at += PAGE;
         }
     });
 }
@@ -249,4 +287,103 @@ pub fn enter(entry: u64, stack: u64) -> ! {
             options(noreturn)
         )
     }
+}
+
+/// Per core: while a helper runs part of a program's shared work in ring 3,
+/// the kernel stack pointer to come back to; else 0.
+static VISITING: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
+
+// rustos_visit(entry, argument, stack, &VISITING[core], cs, ss) -> rax at the
+// way back: saves the kernel's registers and enters ring 3 with interrupts on,
+// as `enter` does. `leave` makes the next return from an interrupt land in
+// rustos_visit_back, on the saved stack.
+global_asm!(
+    r#"
+.globl rustos_visit
+rustos_visit:
+    mov r10, [rsp + 40]
+    mov r11, [rsp + 48]
+    push rbx
+    push rbp
+    push rdi
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [r9], rsp
+    push r11
+    push r8
+    push 0x202
+    push r10
+    push rcx
+    mov rcx, rdx
+    xor eax, eax
+    xor ebx, ebx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+.globl rustos_visit_back
+rustos_visit_back:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    ret
+"#
+);
+
+extern "win64" {
+    fn rustos_visit(entry: u64, argument: u64, stack: u64, slot: *const AtomicU64, cs: u64, ss: u64) -> u64;
+    fn rustos_visit_back();
+}
+
+/// Run `entry(argument)` in ring 3 on this core, on `stack`, until the program
+/// says it is done or `leave` ends the visit. Returns what `leave` was given.
+/// For helper cores, with interrupts off; the program's pages must be open.
+pub fn visit(entry: u64, argument: u64, stack: u64) -> u64 {
+    let core = cpu::core();
+    let here: usize;
+    unsafe { asm!("mov {}, rsp", out(reg) here) };
+    let t = unsafe { &mut (*TSS.0.get())[core] };
+    let old = (t[1], t[2]);
+    // Interrupts from ring 3 land well below what rustos_visit pushes.
+    set_kernel_stack((here - 1024) & !15);
+    let (cs, ss) = (CODE.load(Ordering::Relaxed) as u64, DATA.load(Ordering::Relaxed) as u64);
+    let result = unsafe { rustos_visit(entry, argument, stack, &VISITING[core], cs, ss) };
+    (t[1], t[2]) = old;
+    result
+}
+
+/// Whether this core is on a visit and the interrupt came from ring 3.
+pub fn visiting(frame: &Frame) -> bool {
+    frame.cs & 3 == 3 && VISITING[cpu::core()].load(Ordering::Relaxed) != 0
+}
+
+/// End this core's visit: the interrupt returns to `visit`, which returns `result`.
+pub fn leave(frame: &mut Frame, result: u64) -> usize {
+    let (cs, ss) = crate::interrupts::segments();
+    frame.rip = rustos_visit_back as *const () as u64;
+    frame.cs = cs as u64;
+    frame.ss = ss as u64;
+    frame.rsp = VISITING[cpu::core()].swap(0, Ordering::Relaxed);
+    // Interrupts stay off, as on the way in.
+    frame.rflags = 2;
+    frame.regs[14] = result;
+    frame as *mut Frame as usize
 }

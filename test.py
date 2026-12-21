@@ -217,7 +217,7 @@ def desktop(m, ok):
 
     m.click(*ICONS["Monitor"])
     m.click(258, 392)  # Train
-    m.expect(r"\[job 2\] step 250")
+    m.expect(r"\[app 2\] step 250")
     m.monitor("sendkey meta_l 20")  # the launcher: n for Neural Lab
     time.sleep(0.5)
     m.type("n")
@@ -409,6 +409,8 @@ def windows(ok, disk):
     host(disk, "put", os.path.join(folder, "halt.exe"), "/apps/halt.exe")
     host(disk, "put", os.path.join(HERE, "pe", "apps", "hello-rust.exe"), "/apps/hello-rust.exe")
     host(disk, "put", os.path.join(HERE, "pe", "apps", "winapi.exe"), "/apps/winapi.exe")
+    for crt in ("crt-md.exe", "crt-mt.exe"):
+        host(disk, "put", os.path.join(HERE, "pe", "apps", crt), "/apps/" + crt)
     m = Machine(disk)
     try:
         m.expect("ironmind> ", 180)
@@ -439,6 +441,21 @@ def windows(ok, disk):
         m.send("cat /winapi.txt")
         m.expect("files from a Windows program")
         ok("a Windows program uses thread-local storage, its heap, virtual memory and files")
+        # A C program as MSVC builds it, with the C runtime in DLLs and inside it.
+        for k, crt in enumerate(("crt-md.exe", "crt-mt.exe")):
+            j = n + 6 + k
+            m.send("rm -f /crt.txt")
+            m.send("app " + crt)
+            m.expect(rf"\[app {j}\] hello from C: 1 argument\(s\), first \S*crt-m")
+            m.expect(rf"\[app {j}\] numbers -42 7 3000000000 ff FF 00042 7   \| -1 1099511627776 4 A text %")
+            m.expect(rf"\[app {j}\] floats 3.14 +-2.500 1.234568e\+04 0.0001")
+            m.expect(rf"\[app {j}\] memory grows, 12 bytes long, compares 0")
+            m.expect(rf"\[app {j}\] calloc gives zeros: 0")
+            m.expect(rf"\[app {j}\] sorted 1 3 5 7 9")
+            m.expect(rf"\[app {j}\] read back: written by the C runtime 42")
+            m.expect(rf"\[app {j}\] atexit ran 1 time")
+            m.expect(rf"\[job {j}\] done {crt} exited with 7")
+            ok(f"a C program built by MSVC ({'/MD' if k == 0 else '/MT'}) runs: printf, memory, strings, qsort, files, atexit")
     finally:
         m.stop()
 

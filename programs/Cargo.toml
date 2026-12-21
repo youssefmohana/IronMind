@@ -6,6 +6,10 @@ edition = "2021"
 
 [dependencies]
 rt = { path = "../rt" }
+ai = { path = "../ai" }
+bench = { path = "../bench" }
+llm = { path = "../llm" }
+ui = { path = "../ui" }
 
 [[bin]]
 name = "hello"
@@ -28,5 +32,35 @@ bench = false
 [[bin]]
 name = "winapi"
 path = "src/winapi.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "train"
+path = "src/train.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "infer"
+path = "src/infer.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "benchmark"
+path = "src/benchmark.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "chat"
+path = "src/chat.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "crt"
+path = "src/crt.rs"
 test = false
 bench = false

@@ -114,7 +114,6 @@ name = "kernel"
 version = "0.6.0"
 dependencies = [
  "ai",
- "bench",
  "font8x8",
  "fs",
  "linked_list_allocator",
@@ -176,7 +175,11 @@ dependencies = [
 name = "programs"
 version = "0.1.0"
 dependencies = [
+ "ai",
+ "bench",
+ "llm",
  "rt",
+ "ui",
 ]
 
 [[package]]
