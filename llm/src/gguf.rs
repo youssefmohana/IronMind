@@ -168,7 +168,13 @@ pub fn memory_needed<S: Source>(src: &mut S, context: usize) -> Result<usize, Er
             let n = t.rows * t.cols;
             match t.format {
                 0 => n * 4,
-                f if packs(f, t.cols) => n / 2 + n / 8 + [0, n / 8][matches!(f, 6 | 12) as usize] + [0, n / 2][(f == 8) as usize] + 64,
+                // Values in 4 bits, factors as half floats (Q4_K: floats, and offsets),
+                // fifth bits for Q5_0, and for 8-bit weights the low halves and the top
+                // 2 bits that `Matrix::add_quarters` keeps.
+                f if packs(f, t.cols) => {
+                    let factors = if f == 12 { n / 4 } else { n / 16 };
+                    n / 2 + factors + [0, n / 8][(f == 6) as usize] + [0, n / 2 + n / 4][(f == 8) as usize] + 64
+                }
                 _ => n / 8 * 9 + 64,
             }
         })
@@ -354,7 +360,9 @@ impl Tensor {
                 nibbles: room(true, n / 2),
                 high: room(format == 6, n / BLOCK),
                 low: room(format == 8, n / 2),
-                factors: room(true, n / BLOCK),
+                quarters: Vec::new(),
+                factors: room(format == 12, n / BLOCK),
+                halves: room(format != 12, n / BLOCK),
                 offsets: room(format == 12, n / BLOCK),
                 times: match format {
                     2 => [1, 8],
@@ -443,6 +451,7 @@ unsafe fn fill(m: &mut Matrix, n: usize) {
             full(&mut p.high, n / BLOCK);
             full(&mut p.low, n / 2);
             full(&mut p.factors, n / BLOCK);
+            full(&mut p.halves, n / BLOCK);
             full(&mut p.offsets, n / BLOCK);
         }
     }
@@ -458,6 +467,7 @@ struct Out {
     high: *mut u32,
     low: *mut u8,
     factors: *mut f32,
+    halves: *mut u16,
     offsets: *mut f32,
 }
 
@@ -481,6 +491,7 @@ impl Out {
             high: at(&mut p.high),
             low: at(&mut p.low),
             factors: at(&mut p.factors),
+            halves: at(&mut p.halves),
             offsets: at(&mut p.offsets),
         }
     }
@@ -489,7 +500,7 @@ impl Out {
     ///
     /// # Safety
     /// As for `convert`.
-    unsafe fn put(&self, list: *mut f32, b: usize, v: f32) {
+    unsafe fn put<T>(&self, list: *mut T, b: usize, v: T) {
         let (row, at) = (b / self.row, b % self.row);
         // SAFETY: the block lies within the matrix, and only this call writes it.
         unsafe { list.add(row * self.row + slot(at, self.row)).write(v) };
@@ -523,21 +534,20 @@ impl Out {
         // SAFETY: as the caller promised, and each format fills only the lists it has.
         unsafe {
             match format {
+                // The factor is the block's first two bytes, a half float, kept as it is.
                 2 if self.data.is_null() => {
-                    let mut f = [0.0];
-                    q4_0_packed(b, part(self.nibbles, g, values / 2), &mut f);
-                    self.put(self.factors, g, f[0]);
+                    q4_0_packed(b, part(self.nibbles, g, values / 2));
+                    self.put(self.halves, g, u16::from_le_bytes([b[0], b[1]]));
                 }
                 6 if self.data.is_null() => {
-                    let (mut h, mut f) = ([0], [0.0]);
-                    q5_0_packed(b, part(self.nibbles, g, values / 2), &mut h, &mut f);
-                    self.put(self.factors, g, f[0]);
+                    let mut h = [0];
+                    q5_0_packed(b, part(self.nibbles, g, values / 2), &mut h);
+                    self.put(self.halves, g, u16::from_le_bytes([b[0], b[1]]));
                     self.put_high(g, h[0]);
                 }
                 8 if self.data.is_null() => {
-                    let mut f = [0.0];
-                    q8_0_split(b, part(self.nibbles, g, values / 2), part(self.low, g, values / 2), &mut f);
-                    self.put(self.factors, g, f[0]);
+                    q8_0_split(b, part(self.nibbles, g, values / 2), part(self.low, g, values / 2));
+                    self.put(self.halves, g, u16::from_le_bytes([b[0], b[1]]));
                 }
                 12 => {
                     let (mut f, mut o) = ([0.0; 8], [0.0; 8]);
@@ -556,7 +566,8 @@ impl Out {
     }
 }
 
-fn half(b: &[u8]) -> f32 {
+/// The half float at `b`.
+pub(crate) fn half(b: &[u8]) -> f32 {
     let h = u16::from_le_bytes([b[0], b[1]]) as u32;
     let (sign, exponent, fraction) = ((h & 0x8000) << 16, h >> 10 & 31, h & 0x3FF);
     match exponent {
@@ -594,20 +605,17 @@ fn q8_0(b: &[u8], out: &mut [i8], scales: &mut [f32]) {
 }
 
 /// The file keeps each block's values the way `Packed` does.
-fn q4_0_packed(b: &[u8], nibbles: &mut [u8], factors: &mut [f32]) {
-    factors[0] = half(b);
+fn q4_0_packed(b: &[u8], nibbles: &mut [u8]) {
     nibbles.copy_from_slice(&b[2..18]);
 }
 
-fn q5_0_packed(b: &[u8], nibbles: &mut [u8], high: &mut [u32], factors: &mut [f32]) {
-    factors[0] = half(b);
+fn q5_0_packed(b: &[u8], nibbles: &mut [u8], high: &mut [u32]) {
     high[0] = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
     nibbles.copy_from_slice(&b[6..22]);
 }
 
 /// 8-bit values v = 16 h + l, with h kept as q = h + 8 and l in `low`.
-fn q8_0_split(b: &[u8], nibbles: &mut [u8], low: &mut [u8], factors: &mut [f32]) {
-    factors[0] = half(b);
+fn q8_0_split(b: &[u8], nibbles: &mut [u8], low: &mut [u8]) {
     // Fixed sizes, so the loop has no bounds checks and becomes vector code.
     let v: &[u8; 32] = b[2..34].try_into().expect("a Q8_0 block");
     let (nibbles, low): (&mut [u8; 16], &mut [u8; 16]) =
@@ -720,8 +728,8 @@ mod tests {
     fn q8_0_split_keeps_every_value() {
         let mut b = vec![0u8, 0x3C];
         b.extend((0..32).map(|i| (i * 8 + 3) as u8));
-        let (mut nibbles, mut low, mut factor) = ([0u8; 16], [0u8; 16], [0.0]);
-        q8_0_split(&b, &mut nibbles, &mut low, &mut factor);
+        let (mut nibbles, mut low) = ([0u8; 16], [0u8; 16]);
+        q8_0_split(&b, &mut nibbles, &mut low);
         for i in 0..32 {
             let (h, l) = if i < 16 { (nibbles[i] & 15, low[i] & 15) } else { (nibbles[i - 16] >> 4, low[i - 16] >> 4) };
             assert_eq!((h as i32 - 8) * 16 + l as i32, b[2 + i] as i8 as i32, "value {i}");

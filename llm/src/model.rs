@@ -82,12 +82,15 @@ pub struct Model {
     work: Work,
 }
 
-/// Answers use the 20 most likely tokens. Over 20 coding questions, the first
-/// guess ranked each of the 40 most likely tokens among its top 80, so 256 leaves
-/// a wide margin.
-// shortcut: a guess could in theory rank a top-20 token below 256 (no proof), if
-// answers ever differ from SHORTLIST=0 raise it or bound the guess per row.
-pub const SHORTLIST: usize = 256;
+/// Answers use the 20 most likely tokens. The first guess reads the top 2 bits of
+/// each weight, 42 MB for Qwen2.5 0.5B instead of 85 MB from the high halves.
+/// Over 161 tokens of answers it ranked each of the 40 most likely tokens among its
+/// top 426 (the 20 most likely among its top 251), so 2048 leaves a margin of
+/// nearly 5, and scoring 2048 rows exactly costs about 2 MB.
+// shortcut: a guess could in theory rank a top-20 token below 2048: a worst-case
+// bound per row keeps nearly every row, so it proves nothing. If answers ever
+// differ from SHORTLIST=0, raise it.
+pub const SHORTLIST: usize = 2048;
 
 /// Tokens worked on in one pass over the weights.
 pub const BATCH: usize = 8;
@@ -180,6 +183,10 @@ impl Model {
 
         let base = h.float("rope.freq_base")?;
         let frequencies = (0..head / 2).map(|i| libm::powf(base, -2.0 * i as f32 / head as f32)).collect();
+        // The vocabulary's first guess reads a quarter of its bytes, see `SHORTLIST`.
+        if let Some(out) = unembedding.as_mut().or(embedding.as_mut()) {
+            out.add_quarters();
+        }
         let cache = count * group * context;
         let zeros = |n| vec![0.0; n];
         Ok(Model {

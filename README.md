@@ -283,6 +283,13 @@ Linux gets the same gain when one process uses the engine's `ask_all`, as the mi
 <details>
 <summary><b>How IronMind got faster, round by round</b></summary>
 
+**Round 7: answers 15% faster, from fewer bytes per token.** Answers spend 94% of their time reading weights, and the engine already read them at 13 of the laptop's 16.4 GB/s. So this round reads fewer bytes, without changing a single weight: about 317 MB per token instead of 375.
+
+- **The vocabulary's first guess from 2 bits.** A third copy of the vocabulary keeps only the top 2 bits of each weight: 34 MB more memory. The guess `factor · (64 t − 96.5)` reads a quarter of the bytes. The 2,048 best guesses, up from 256, then get their exact score on every core. Over 161 tokens of answers, the guess ranked the 40 most likely tokens among its top 426, so 2,048 leaves a margin of nearly 5. A worst-case bound per row was tried as a proof and kept nearly every row, so this stays measured, not proven.
+- **Factors as half floats.** Q4_0, Q5_0 and Q8_0 keep each block's factor as a 2-byte half float in the file. The engine widened them to 4-byte floats. It now keeps the file's own bits, and the assembly widens them with `vcvtph2ps` as it reads them. That's 2 bytes less per 32 weights, exact by construction. Q4_K's factors are products and stay 4 bytes.
+
+The same engine on Linux, 8 threads, with the old and new builds run alternately on this laptop: 36 to 39 tokens/s before and 41 to 44 after, in the runs the laptop left alone. Every run gave the same answers. On 20 coding questions, all 20 answers came out byte for byte the same as with every vocabulary row scored exactly (`SHORTLIST=0`), 14 KB of text.
+
 **Round 6: loading four times faster.** Measured inside IronMind, loading spent its time on one core while the others waited. Each fix keeps every weight the same, and the answers to the test questions stayed byte for byte the same:
 
 - **Checksum:** every file read is checked with CRC-32. It now folds 64 bytes a step with carry-less multiplication (PCLMULQDQ, the method zlib and Linux use) instead of tables: 0.20 s became 0.03 s.
@@ -304,7 +311,7 @@ Linux gains from the last three as well, since it runs the same engine.
 | vocabulary, 151,936 × 896 | Q8_0, 8.5 bits | 9 bits, 153 MB | 5 bits for a guess, 85 MB, then 256 rows exact |
 
 - **Packed weights.** A block of 32 weights is `factor × q − offset`, with q in 4 bits, plus a fifth bit for Q5_0. A row times a vector is `Σ x_scale · (factor · Σ q·x − offset · Σ x)`, and the sums Σx are worked out once per vector, not once per row. The assembly unpacks the 4-bit values with two AND instructions and multiplies them with `vpmaddubsw`, 64 values at a time.
-- **The vocabulary in halves.** Each 8-bit weight is exactly `16 h + l`, with h and l of 4 bits each, kept in two separate planes. The high halves alone estimate every token's score: `factor · (16 Σ h·x + 7.5 Σ x)`. That reads half the bytes, and its error is at most 7.5 × factor × Σ|x| per block. The 256 best guesses then get their exact score from both halves, and every other token scores −∞. Answers use the 20 most likely tokens. Over 20 coding questions, the guess always ranked the 40 most likely among its top 80, so 256 leaves a wide margin. The answers to all 20 came out byte for byte the same as with every row exact, about 16 KB of text. This is measured, not proven: if answers ever differ, the margin can be raised.
+- **The vocabulary in halves.** Each 8-bit weight is exactly `16 h + l`, with h and l of 4 bits each, kept in two separate planes. The high halves alone estimate every token's score: `factor · (16 Σ h·x + 7.5 Σ x)`. That reads half the bytes, and its error is at most 7.5 × factor × Σ|x| per block. The 256 best guesses then get their exact score from both halves, and every other token scores −∞. Answers use the 20 most likely tokens. Over 20 coding questions, the guess always ranked the 40 most likely among its top 80, so 256 leaves a wide margin. The answers to all 20 came out byte for byte the same as with every row exact, about 16 KB of text. This is measured, not proven: if answers ever differ, the margin can be raised. Round 7 takes the same idea down to 2 bits.
 
 Earlier rounds, all still in place:
 
