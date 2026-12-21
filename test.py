@@ -321,7 +321,8 @@ def music(ok, disk):
 
 def apps(ok, disk):
     """WebAssembly apps run as jobs, inside their budget, and can be stopped."""
-    host(disk, "put", os.path.join(HERE, "wasm", "apps", "spin.wasm"), "/apps/spin.wasm")
+    for name in ("spin", "bomb", "deep"):
+        host(disk, "put", os.path.join(HERE, "wasm", "apps", name + ".wasm"), f"/apps/{name}.wasm")
     m = Machine(disk)
     try:
         m.expect("ironmind> ", 180)
@@ -345,6 +346,16 @@ def apps(ok, disk):
         m.send("app nothere.wasm")
         m.expect(rf"\[job {n + 2}\] \w+ /apps/nothere.wasm: no such file")
         ok("a missing app fails cleanly")
+        # Attacks on the sandbox: each fails only its own job.
+        m.send("app bomb.wasm --mem 8M")
+        m.expect(rf"\[job {n + 3}\] \w+ bomb.wasm: .*table")
+        m.send("app deep.wasm --mem 8M")
+        m.expect(rf"\[job {n + 4}\] \w+ deep.wasm: .*stack")
+        m.send("app hello")
+        m.expect(rf"\[job {n + 5}\] done hello exited with 0")
+        m.send("mem")
+        m.expect(r"AI job pool +0 MB used")
+        ok("a 160 MB table and endless recursion fail only their own job")
     finally:
         m.stop()
 
