@@ -162,8 +162,9 @@ struct Task {
     /// Index into the job table, for job tasks.
     job: usize,
     quantum: u32,
-    /// The job is running kernel code and must not be stopped right now.
-    in_kernel: bool,
+    /// How many kernel calls of the job are running. While it is not 0 the job
+    /// runs kernel code and must not be stopped.
+    kernel_depth: u32,
     /// Stop the job as soon as it leaves the kernel.
     kill: bool,
     /// Tick at which a blocked task wakes by itself, or 0.
@@ -184,7 +185,7 @@ impl Task {
         stack: core::ptr::null_mut(),
         job: 0,
         quantum: 0,
-        in_kernel: false,
+        kernel_depth: 0,
         kill: false,
         wake_at: 0,
         woken: false,
@@ -215,7 +216,7 @@ impl Task {
         self.stack = stack;
         self.fp = FpState::new();
         self.quantum = 0;
-        self.in_kernel = false;
+        self.kernel_depth = 0;
         self.kill = false;
         self.wake_at = 0;
         self.woken = false;
@@ -397,12 +398,16 @@ pub fn sleep(ticks: u64) {
 /// had interrupts on, which means that no kernel lock is held.
 pub fn job_at_fault() -> bool {
     let current = current();
-    is_user(current) && SCHED.with(|s| !s.tasks[current].in_kernel)
+    is_user(current) && SCHED.with(|s| s.tasks[current].kernel_depth == 0)
 }
 
 /// Run `f` on behalf of the current task as kernel code. Its allocations come
 /// from the kernel heap and not from the job's budget, and the job cannot be
 /// stopped halfway. Kernel tasks run `f` as it is.
+///
+/// Calls nest, as when a Windows program's file call reaches storage, which makes
+/// its own kernel call. Only the outermost call switches back to the job's arena
+/// and stops a job that was killed meanwhile.
 pub fn kernel_call<R>(f: impl FnOnce() -> R) -> R {
     let current = current();
     if !is_user(current) {
@@ -414,7 +419,7 @@ pub fn kernel_call<R>(f: impl FnOnce() -> R) -> R {
         if s.tasks[current].state == TaskState::Dead {
             return true;
         }
-        s.tasks[current].in_kernel = true;
+        s.tasks[current].kernel_depth += 1;
         memory::set_current(memory::NO_ARENA);
         false
     });
@@ -422,10 +427,17 @@ pub fn kernel_call<R>(f: impl FnOnce() -> R) -> R {
         stop_here();
     }
     let r = f();
+    // Self-check: an inner call that has returned must leave this one on the
+    // kernel heap, or its allocations would land in the job's arena.
+    assert!(memory::current_arena() == memory::NO_ARENA, "kernel call left the kernel heap");
     let killed = SCHED.with(|s| {
-        s.tasks[current].in_kernel = false;
+        let task = &mut s.tasks[current];
+        task.kernel_depth -= 1;
+        if task.kernel_depth > 0 {
+            return false;
+        }
         memory::set_current(current - FIRST_JOB);
-        if s.tasks[current].kill {
+        if task.kill {
             s.finish(current, JobState::Stopped, Text::EMPTY);
         }
         s.tasks[current].kill
@@ -550,7 +562,7 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             if s.tasks[next].user_top != 0 {
                 crate::user::set_kernel_stack(s.tasks[next].user_top);
             }
-            let arena = is_user(next) && !s.tasks[next].in_kernel;
+            let arena = is_user(next) && s.tasks[next].kernel_depth == 0;
             memory::set_current(if arena { next - FIRST_JOB } else { memory::NO_ARENA });
         }
         s.tasks[next].rsp
@@ -723,7 +735,7 @@ pub fn kill(id: u32) -> Result<(), &'static str> {
             JobState::Queued => s.jobs[index].state = JobState::Stopped,
             JobState::Running => {
                 let slot = s.running_slot(index).ok_or("job is already ending")?;
-                if s.tasks[slot].in_kernel {
+                if s.tasks[slot].kernel_depth > 0 {
                     s.tasks[slot].kill = true;
                 } else {
                     s.finish(slot, JobState::Stopped, Text::EMPTY);

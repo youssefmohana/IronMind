@@ -118,6 +118,11 @@ fn current() -> usize {
     CURRENT[cpu::core()].load(Ordering::Relaxed)
 }
 
+/// The arena this core allocates from now, or `NO_ARENA` for the kernel heap.
+pub fn current_arena() -> usize {
+    cpu::without_irqs(current)
+}
+
 pub fn set_current(arena: usize) {
     cpu::without_irqs(|| CURRENT[cpu::core()].store(arena, Ordering::Relaxed));
 }
