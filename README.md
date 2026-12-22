@@ -10,6 +10,7 @@
 <b><a href="docs/windows.md">Windows programs</a></b> ·
 <b><a href="docs/arabic.md">العربية</a></b> ·
 <b><a href="#next-steps">Roadmap</a></b> ·
+<b><a href="#join-in">Join in</a></b> ·
 <b><a href="#credits">Credits</a></b>
 </p>
 
@@ -19,7 +20,8 @@
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
 <img src="https://img.shields.io/badge/tests-boots%20%2B%2031%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 31 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
-<img src="https://img.shields.io/badge/roadmap-3%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 3 of 12 steps done">
+<img src="https://img.shields.io/badge/roadmap-6%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 6 of 12 steps done">
+<img src="https://img.shields.io/badge/contributions-welcome-3CC8B4?style=flat-square" alt="Contributions welcome">
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
@@ -260,7 +262,9 @@ In the three runs the laptop left alone, IronMind loaded in 0.4 to 0.5 s and ans
 | Linux in the same virtual machine as IronMind | **0.40 s** | **0.18 s** | **41.5** tokens/s |
 | IronMind, chat in user mode, with the desktop | 0.55 s | 0.20 s | 35.6 tokens/s |
 
-Linux in the virtual machine is ahead: about 15% faster answers, steadier from answer to answer (39 to 45 tokens/s, IronMind 25 to 44), and a faster load. IronMind's slow answers come in runs; finding why is the next step.
+Linux in the virtual machine is ahead: about 15% faster answers, steadier from answer to answer (39 to 45 tokens/s, IronMind 25 to 44), and a faster load. IronMind's slow answers come in runs.
+
+What the search for the cause has ruled out so far, each measured: the desktop (no change with no screen at all), the virtual devices (no change with only a disk and a serial port), 4 KB pages (878 of 881 MB of the chat's memory is in 2 MB pages, and the host backs all of it with 2 MB pages), and the cost of sharing work (waiting for helper cores is 5 to 6% of an answer). A slow answer is slower everywhere, single-core code included. One idea was tried and dropped: core 0 joining the shared work as well. It gave every share all 7 other cores, but answers came out slower, 36.0 against 38.7 tokens/s over 12 answers each, old and new kernels alternating. Help with this one is welcome, see [Join in](#join-in).
 
 What changed during this work, on IronMind:
 
@@ -408,7 +412,7 @@ Each step needs the one before:
 
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
 - [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
-- [ ] **Faster than Linux on one chat:** IronMind answers at 35.6 tokens/s against 34.6 for Linux in WSL2, but Linux booted in the same kind of virtual machine as IronMind answers at 41.5 and loads in 0.40 s against 0.55. Goal: clearly ahead of Linux in the same virtual machine, in repeated runs.
+- [ ] **Faster than Linux on one chat:** IronMind answers at 35.6 tokens/s against 34.6 for Linux in WSL2, but Linux booted in the same kind of virtual machine as IronMind answers at 41.5 and loads in 0.40 s against 0.55. Goal: clearly ahead of Linux in the same virtual machine, in repeated runs. What has been ruled out is listed [under the race](#a-language-model-qwen25-coder-05b).
 - [x] **Programs:** every job is a program in user mode: `train`, `infer`, `bench`, `chat`, `hog` and `spin`, on system calls from the `rt` crate. A program can share its work with the other cores, which visit it in ring 3 on their own stacks; a part that runs over 10 s, faults or calls the kernel ends the job.
 - [x] **More Windows:** thread-local storage, heap, virtual memory and files, then the C runtime: a user-mode stand-in for ucrtbase, vcruntime140 and msvcrt that IronMind lays out beside every Windows program, and the 47 kernel32 functions MSVC's static C runtime needs. C programs built by MSVC with `/MD` and `/MT` pass the tests. Next: exceptions, and a MinGW-built test.
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
@@ -419,6 +423,40 @@ Each step needs the one before:
 - [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
 - [ ] **Rattle:** convert the code base to Rattle, the verified Rust dialect, once it can build for bare metal (today it targets x86-64 Linux only).
 
+## Join in
+
+IronMind is built in the open, and you don't need to know kernels to help. Most of the code is plain Rust with no hardware access: the shell, the file system, the language-model engine, the desktop apps, the Windows loader. All of it builds and tests on any Linux, macOS or Windows machine with `cargo test`, no boot needed.
+
+**Five minutes to your first run**
+
+```sh
+git clone https://github.com/youssefmohana/IronMind.git && cd IronMind
+cargo test                                          # everything but the kernel
+mkdir -p scratch && cargo run --release -p sh --example host scratch  # the IronMind shell
+./run.sh                                            # the whole OS in QEMU (Linux or WSL)
+```
+
+**Good places to start**, each small enough for one pull request:
+
+| Area | Idea | Where |
+|---|---|---|
+| Shell | `case`, background jobs with `&`, a small `awk` | `sh/` |
+| Files | Groups in file rights | `fs/`, `sh/` |
+| Windows | A MinGW-built test program; wide-character `wprintf` | `programs/c/`, `programs/src/crt.rs` |
+| Network | HTTPS for `get` | `kernel/src/net.rs` |
+| Languages | Another keyboard layout, more scripts in the fonts | `ui/`, `tools/` |
+| Speed | Beat Linux in the same virtual machine, see [the race](#a-language-model-qwen25-coder-05b) | `kernel/src/smp.rs`, `llm/` |
+| Docs | Translate a page in [`docs/`](docs) into your language | `docs/` |
+
+**How to send a change**
+
+1. Open an issue first for anything bigger than a fix, so we can agree on the shape.
+2. Keep pull requests small, with a test for new logic (`cargo test`, or a check in `test.py` for the kernel).
+3. Speed claims come with numbers: the command you ran, before and after, on the same machine.
+4. Write for people: plain words in code comments and docs, English or Arabic.
+
+Details are in [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Please report it privately to the author rather than in a public issue.
+
 ## Credits
 
 <table>
@@ -428,4 +466,4 @@ Each step needs the one before:
 </tr>
 </table>
 
-<p align="center"><sub>Made in Egypt, for developers everywhere, in English and العربية.</sub></p>
+<p align="center"><sub>Made in Egypt, for developers everywhere, in English and العربية.<br>If IronMind made you smile, give it a ⭐ so more people find it.</sub></p>
