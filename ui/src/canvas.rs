@@ -93,7 +93,12 @@ impl Font {
     }
 
     fn find(data: &'static [u8], c: char) -> Option<Glyph> {
-        Self::glyph(data, c).or_else(|| Self::glyph(data, '\u{FFFD}')).or_else(|| Self::glyph(data, '?'))
+        // Fonts without Eastern Arabic digits, such as the huge one, show the Western digit.
+        let western = |c: char| ('\u{660}'..='\u{669}').contains(&c).then(|| char::from(b'0' + (c as u32 - 0x660) as u8));
+        Self::glyph(data, c)
+            .or_else(|| western(c).and_then(|d| Self::glyph(data, d)))
+            .or_else(|| Self::glyph(data, '\u{FFFD}'))
+            .or_else(|| Self::glyph(data, '?'))
     }
 
     /// Width of one character of the monospaced fonts.

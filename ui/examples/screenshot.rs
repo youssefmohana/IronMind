@@ -86,8 +86,8 @@ impl sh::Os for Disk {
     }
     fn facts(&mut self) -> sh::Facts {
         sh::Facts {
-            cpu: "AMD Ryzen 9 7950X 16-Core Processor".into(),
-            mhz: 4491,
+            cpu: host_cpu("model name").unwrap_or_else(|| "this computer".into()),
+            mhz: host_cpu("cpu MHz").and_then(|m| m.split('.').next()?.parse().ok()).unwrap_or(0),
             cores: 8,
             vectors: "AVX2",
             pool_used: 24 << 20,
@@ -234,6 +234,13 @@ fn disk() -> Disk {
         files.insert(path.to_string(), data);
     }
     Disk { files, out: Vec::new(), open: None }
+}
+
+/// A line of /proc/cpuinfo, so that pictures show the computer they were made on.
+fn host_cpu(key: &str) -> Option<String> {
+    let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with(key))?;
+    Some(line.split_once(':')?.1.trim().to_string())
 }
 
 fn main() {

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Boot IronMind in QEMU. ESP is the folder with the kernel, DISK the disk image.
 # AUDIO is where the sound goes, such as pa, alsa or wav,path=file.wav.
-# VGA_MB is the video memory, which sets the largest screen: 8 gives 1920x1080,
-# 4 gives 1280x800, 16 gives 2560x1600. Extra arguments go to QEMU.
+# SCREEN is the screen size the firmware starts in, such as 1280x800 or 3840x2160.
+# Extra arguments go to QEMU.
 # The guest's memory is allocated before it boots, as on a real machine, so loading
 # a model never waits for the host to find memory.
 set -euo pipefail
@@ -13,6 +13,8 @@ cp "$fw/OVMF_VARS_4M.fd" "$vars"
 accel=tcg,thread=multi cpu=max
 if [ -w /dev/kvm ]; then accel=kvm cpu=host; fi
 cores=$(nproc)
+screen=${SCREEN:-1920x1080}
+width=${screen%x*} height=${screen#*x}
 qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp "${CORES:-$((cores > 8 ? 8 : cores))}" \
   -m "${MEMORY:-2G}" -mem-prealloc \
   -netdev user,id=net -device virtio-net-pci,netdev=net,disable-legacy=off \
@@ -22,4 +24,4 @@ qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp "${CORES:-$((cores 
   -drive if=none,id=disk,format=raw,file="$DISK" -device nvme,drive=disk,serial=rustos \
   -audiodev "${AUDIO:-none},id=sound" -device AC97,audiodev=sound \
   -device qemu-xhci,id=usb -device usb-kbd,bus=usb.0 \
-  -global VGA.vgamem_mb="${VGA_MB:-8}" -rtc base=localtime "$@"
+  -vga none -device VGA,xres="$width",yres="$height",vgamem_mb=$((width * height * 4 / 1048576 + 1)) -rtc base=localtime "$@"

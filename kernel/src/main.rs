@@ -94,19 +94,24 @@ fn main() -> Status {
 
 /// The largest screen the desktop draws on: 4K.
 const MAX_SCREEN: (usize, usize) = (3840, 2160);
+/// Firmware that starts below this is asked for its largest mode instead.
+const LOW_SCREEN: (usize, usize) = (1280, 720);
 
 fn find_screen() -> Option<Framebuffer> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>().ok()?;
     let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
-    // Firmware often starts small. Its largest mode is, on a real PC, the panel's own.
-    let usable = |m: &uefi::proto::console::gop::Mode| {
-        let (w, h) = m.info().resolution();
-        matches!(m.info().pixel_format(), PixelFormat::Bgr | PixelFormat::Rgb) && w <= MAX_SCREEN.0 && h <= MAX_SCREEN.1
-    };
-    let best = gop.modes().filter(usable).max_by_key(|m| m.info().resolution().0 * m.info().resolution().1);
-    if let Some(best) = best.filter(|m| m.info().resolution() != gop.current_mode_info().resolution()) {
-        // If the firmware refuses, its own mode stays.
-        let _ = gop.set_mode(&best);
+    // The firmware starts in the screen's preferred mode: on a PC usually the panel's
+    // own, in QEMU the one set with xres and yres. Some PCs start small, though.
+    let (w, h) = gop.current_mode_info().resolution();
+    if w < LOW_SCREEN.0 || h < LOW_SCREEN.1 {
+        let usable = |m: &uefi::proto::console::gop::Mode| {
+            let (w, h) = m.info().resolution();
+            matches!(m.info().pixel_format(), PixelFormat::Bgr | PixelFormat::Rgb) && w <= MAX_SCREEN.0 && h <= MAX_SCREEN.1
+        };
+        if let Some(best) = gop.modes().filter(usable).max_by_key(|m| m.info().resolution().0 * m.info().resolution().1) {
+            // If the firmware refuses, its own mode stays.
+            let _ = gop.set_mode(&best);
+        }
     }
     let mode = gop.current_mode_info();
     let bgr = match mode.pixel_format() {
