@@ -23,6 +23,7 @@ mod shell;
 mod smp;
 mod sound;
 mod storage;
+mod usb;
 mod user;
 mod users;
 mod win32;
@@ -74,6 +75,12 @@ fn main() -> Status {
     match net::init() {
         Some(m) => println!("network: virtio card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
         None => println!("network: no card found"),
+    }
+    match usb::init() {
+        Ok(Some((0, 0))) => println!("usb: no keyboard or mouse"),
+        Ok(Some((keyboards, mice))) => println!("usb: {keyboards} keyboard(s), {mice} mouse(s)"),
+        Ok(None) => {}
+        Err(e) => println!("usb: {e}"),
     }
     users::setup();
     if users::start_user() != fs::ROOT {

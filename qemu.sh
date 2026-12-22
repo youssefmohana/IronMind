@@ -20,4 +20,5 @@ qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp "${CORES:-$((cores 
   -drive format=raw,file=fat:rw:"$ESP" \
   -drive if=none,id=disk,format=raw,file="$DISK" -device nvme,drive=disk,serial=rustos \
   -audiodev "${AUDIO:-none},id=sound" -device AC97,audiodev=sound \
+  -device qemu-xhci,id=usb -device usb-kbd,bus=usb.0 \
   -rtc base=localtime "$@"

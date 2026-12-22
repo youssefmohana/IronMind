@@ -550,6 +550,7 @@ impl Os for Kernel {
                 Ok(out)
             }
             "lspci" => Ok(pci::describe()),
+            "lsusb" => Ok(crate::usb::describe()),
             "poweroff" => shell::execute("shutdown").map_err(text),
             _ => shell::execute(&args.join(" ")).map_err(text),
         })
