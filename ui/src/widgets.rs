@@ -141,6 +141,12 @@ pub fn draw_clock(ui: &mut Ui, r: Rect, time: u64) {
         }
     }
     c.fill(Rect::new(r.x + 2, r.y + 28 + Font::Huge.height(), (end - r.x).max(40), 2), theme::ACCENT);
+    // A status line, as on a heads-up display.
+    let y = r.y + 46 + Font::Huge.height() + Font::Large.height();
+    c.disc((r.x + 6) * 16, (y + 8) * 16, 4 * 16, theme::TEAL);
+    c.ring(r.x + 6, y + 8, 6, 7, 0, 3600, (theme::TEAL, theme::TEAL), 90);
+    c.text(r.x + 19, y + 1, tr("All systems online"), 0x000000, Font::Small);
+    c.text(r.x + 18, y, tr("All systems online"), theme::TEAL, Font::Small);
 }
 
 #[cfg(test)]

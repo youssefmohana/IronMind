@@ -57,7 +57,8 @@ class Machine:
         self.exact = not extra
         self.viewer, self.down = None, False
         self.monitor_path = os.path.join(tempfile.mkdtemp(), "monitor")
-        env = dict(os.environ, DISK=disk, MONITOR=f"unix:{self.monitor_path},server,nowait")
+        # 4 MB of video memory keeps the screen at 1280 x 800, where the clicks below aim.
+        env = dict(os.environ, DISK=disk, VGA_MB="4", MONITOR=f"unix:{self.monitor_path},server,nowait")
         self.p = subprocess.Popen(["bash", "run.sh", "-display", "none", "-vnc", f"unix:{self.monitor_path}.vnc", *extra], cwd=HERE, env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         self.sel = selectors.DefaultSelector()

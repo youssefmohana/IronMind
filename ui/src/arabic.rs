@@ -306,6 +306,7 @@ pub fn tr(en: &str) -> &str {
         "Good morning" => "صباح الخير",
         "Good afternoon" => "نهارك سعيد",
         "Good evening" => "مساء الخير",
+        "All systems online" => "كل الأنظمة تعمل",
         "Restart" => "إعادة التشغيل",
         "\u{b7} its own kernel, in Rust" => "\u{b7} نواة خاصة بلغة Rust",
         "job" => "مهمة",

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Boot IronMind in QEMU. ESP is the folder with the kernel, DISK the disk image.
 # AUDIO is where the sound goes, such as pa, alsa or wav,path=file.wav.
-# Extra arguments go to QEMU.
+# VGA_MB is the video memory, which sets the largest screen: 8 gives 1920x1080,
+# 4 gives 1280x800, 16 gives 2560x1600. Extra arguments go to QEMU.
 # The guest's memory is allocated before it boots, as on a real machine, so loading
 # a model never waits for the host to find memory.
 set -euo pipefail
@@ -20,4 +21,4 @@ qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp "${CORES:-$((cores 
   -drive format=raw,file=fat:rw:"$ESP" \
   -drive if=none,id=disk,format=raw,file="$DISK" -device nvme,drive=disk,serial=rustos \
   -audiodev "${AUDIO:-none},id=sound" -device AC97,audiodev=sound \
-  -rtc base=localtime "$@"
+  -global VGA.vgamem_mb="${VGA_MB:-8}" -rtc base=localtime "$@"
