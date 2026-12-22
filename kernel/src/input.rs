@@ -89,6 +89,16 @@ pub fn take_serial(b: u8) -> bool {
         found.is_some()
     })
 }
+/// A PS/2 key code (set 1) from a USB keyboard, see `usb`.
+pub fn usb_key(code: u8) {
+    if let Some(k) = PS2.with(|p| p.key(code)) {
+        EVENTS.with(|q| q.push(Event::Key(k)));
+    }
+}
+/// A mouse event from a USB mouse.
+pub fn usb_event(e: Event) {
+    EVENTS.with(|q| q.push(e));
+}
 pub fn next_event() -> Option<Event> {
     EVENTS.with(|q| q.pop())
 }
@@ -203,6 +213,7 @@ pub fn poll() {
     if has_serial() {
         sched::wake(sched::SHELL);
     }
+    crate::usb::poll();
     let vm_mouse = VM_MOUSE.load(Ordering::Relaxed);
     if vm_mouse {
         poll_vm_mouse();

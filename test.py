@@ -215,6 +215,9 @@ def desktop(m, ok):
     m.type("run bench 64\n")
     ok("typing in the terminal window runs a job, "
        + m.expect(r"\[job 1\] done .*: ([\d.]+ GFLOPS)")[1])
+    m.send("lsusb")  # qemu.sh plugs in a USB keyboard, and QEMU sends keys to it
+    ok("the keys came through the USB keyboard, "
+       + m.expect(r"keyboard +([1-9]\d* reports)")[1])
 
     m.click(*ICONS["Monitor"])
     m.click(258, 392)  # Train
@@ -862,14 +865,17 @@ def main():
         blank_disk(m, ok, blank)
         m.stop()
 
-        m = Machine(blank, "-machine", "vmport=off")
+        # QEMU sends movements to the newest mouse, here the USB one.
+        m = Machine(blank, "-machine", "vmport=off", "-device", "usb-mouse,bus=usb.0")
         m.expect("ironmind> ", 180)
         time.sleep(3)
         m.pointer = (640, 400)
         m.click(*ICONS["Chat"])
         at = m.screen("12-plain-mouse")
         assert in_front(at, "Chat"), at(ICONS["Chat"][0], 788)
-        ok("a mouse that only reports movements works too")
+        m.send("lsusb")
+        ok("a USB mouse, which only reports movements, works too, "
+           + m.expect(r"mouse +([1-9]\d* reports)")[1])
         m.stop()
 
         music(ok, blank)

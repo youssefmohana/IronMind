@@ -95,7 +95,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 **For everyday work**
 - A desktop with glass windows, a dock, a launcher, notifications and a live system core
 - Terminal, Files, Editor, Monitor, Calculator, Clock and Music
-- A shell with 124 commands, pipes, scripts and Tab completion
+- A shell with 128 commands, pipes, scripts and Tab completion
 
 </td><td>
 
@@ -129,7 +129,7 @@ IronMind is a single-address-space kernel with one deliberate exception: native 
 |---|---|---|
 | `kernel/` | 5,500 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers |
 | `ui/` | 6,400 | Drawing, fonts, windows, every desktop app, Arabic shaping |
-| `sh/` | 6,400 | The shell language and its 124 commands |
+| `sh/` | 6,400 | The shell language and its 128 commands |
 | `llm/` | 3,800 | GGUF files, tokenizer, transformer, AVX2 assembly |
 | `fs/` | 1,500 | Crash-safe file system with checksums and rights |
 | `ai/`, `wasm/`, `pe/`, `bench/` | 1,800 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
@@ -373,7 +373,7 @@ Earlier rounds, all still in place:
 |---|---|
 | [Getting started](docs/getting-started.md) | Run it, the Docker demo, the disk tool, the tests, requirements |
 | [Language models](docs/models.md) | Copying a model to the disk, chatting, KVM, pinning a model |
-| [The shell, users and file rights](docs/shell.md) | The 124 commands, the shell language, users, `chmod` |
+| [The shell, users and file rights](docs/shell.md) | The 128 commands, the shell language, users, `chmod` |
 | [Windows programs](docs/windows.md) | Running `.exe` files, how they are walled off, what is missing |
 | [العربية](docs/arabic.md) | Arabic letters, right to left, the Arabic keyboard and calendar |
 
@@ -396,7 +396,7 @@ Earlier rounds, all still in place:
 
 ## Limits
 
-- Network only through the virtio card that virtual machines have, and only `http://` (no HTTPS yet). No USB. Sound only on AC97 cards, which virtual machines have and current PCs do not.
+- Network only through the virtio card that virtual machines have, and only `http://` (no HTTPS yet). USB keyboards and mice work when plugged in at boot, but not through hubs; other USB devices do not. Sound only on AC97 cards, which virtual machines have and current PCs do not.
 - One NVMe disk, used whole, without partitions. Windows and Linux cannot read it directly; use `disk.sh`.
 - No GPU yet; see [the plan](#gpus-the-plan).
 - Up to 8 processor cores are used. A program's shared work runs on every core that has no task of its own; only one program at a time can share its work, and the others then use their own core.
@@ -420,7 +420,7 @@ Each step needs the one before:
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
 - [ ] **Packages:** install, update and remove programs, like `pacman`.
 - [x] **Tasks on all processor cores:** jobs, shell sessions and user-mode programs run on every core, each core with its own timer, TSS and idle task, and spinlocks in place of turning interrupts off. Measured in QEMU (TCG, 4 cores): two `run spin` jobs each get 1.00 of a core, from the CPU column of `ps` against `uptime` over 6 seconds (with 1 core: 0.31 each, the desktop takes the rest). The math helpers now work only on cores that have no task.
-- [ ] **Real PCs:** USB, partitions, HD Audio, and an installer.
+- [ ] **Real PCs:** partitions, HD Audio, an installer, and more of USB (keyboards and mice work already; hubs, hot-plug and USB disks do not yet).
 - [ ] **GPUs**, through a driver virtual machine, as [planned above](#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
 - [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
 - [ ] **Rattle:** convert the code base to Rattle, the verified Rust dialect, once it can build for bare metal (today it targets x86-64 Linux only).

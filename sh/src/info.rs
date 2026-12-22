@@ -110,6 +110,7 @@ pub const COMMANDS: &[Command] = &[
     system("net", 2, "", "show the network, getting an address first"),
     system("get", 2, "<http://...> [file]", "download a file over the network"),
     system("lspci", 2, "", "list devices"),
+    system("lsusb", 2, "", "list USB keyboards and mice"),
     c("lsblk", 2, "", "list disks", lsblk),
     system("dmesg", 2, "", "show recent system messages"),
     c("sync", 2, "", "does nothing: every change is on the disk at once", nothing),
