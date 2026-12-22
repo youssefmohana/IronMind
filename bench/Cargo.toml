@@ -3,6 +3,7 @@ name = "bench"
 version = "0.1.0"
 authors = ["Youssef A. Mehanna"]
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "One AI and security benchmark that runs the same code on RustOS and on a host system. no_std."
 
 [dependencies]

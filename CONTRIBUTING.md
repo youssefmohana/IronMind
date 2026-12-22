@@ -31,6 +31,10 @@ Thanks for wanting to help. IronMind is an operating system on its own Rust kern
 - Comments say why, in plain words.
 - `unsafe` gets a `SAFETY:` comment that says why it holds.
 
+## License
+
+IronMind is licensed under MIT or Apache 2.0, at your choice. Unless you say otherwise, anything you contribute is licensed the same way, with no extra terms.
+
 ## Security
 
 Please report security problems privately to the author, not in a public issue.
