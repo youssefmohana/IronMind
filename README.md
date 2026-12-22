@@ -27,7 +27,7 @@
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
-![The IronMind desktop: a holographic wallpaper of hexagons over a grid floor, a large clock reading All systems online, the reactor-style system core with its gauges, a card for a finished job, and the dock](screenshots/desktop.png)
+![The IronMind desktop: a great library in 3D, shelves of books running to a window of light with a lamp on every pillar, an open book floating above a red carpet with light rising from it, the clock, the reactor-style system core, a card for a finished job, and the dock](screenshots/desktop.png)
 
 > [!IMPORTANT]
 > **IronMind is young.** It boots, runs its desktop, trains networks, chats with a language model and runs simple Windows programs, all on its own kernel. It has only been tested in virtual machines (QEMU, with and without KVM). It has no network yet. Do not install it on a PC you depend on.
@@ -93,7 +93,8 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 <tr><td>
 
 **For everyday work**
-- A holographic desktop: hexagons and a grid floor, a reactor-style system core with live gauges, glass windows, a dock, a launcher, notifications and window snapping
+- A desktop set in a great library, drawn in 3D: shelves of books running to a window of light, a lamp on every pillar, and an open book floating with light rising from its pages. Each pixel follows a ray into the room once at start, so the scene costs nothing afterwards
+- A reactor-style system core with live gauges, glass windows, a dock, a launcher, notifications and window snapping
 - Drawn at the screen's own resolution, up to 4K; a status update redraws in about 1.6 ms
 - Terminal, Files, Editor, Monitor, Calculator, Clock and Music
 - A shell with 128 commands, pipes, scripts and Tab completion
@@ -117,7 +118,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 | ![Neural Lab after training](screenshots/3-trained.png) | ![The Benchmark app](screenshots/benchmark.png) |
 | ![Files and Editor](screenshots/4-editor.png) | ![Music playing](screenshots/7-music.png) |
 | ![The terminal in Arabic](screenshots/arabic-terminal.png) | ![The launcher in Arabic](screenshots/arabic-menu.png) |
-| ![The launcher: a search box, every app, and the power buttons](screenshots/launcher.png) | ![The desktop at 1920 by 1080, as IronMind boots in QEMU](screenshots/desktop-1080p.png) |
+| ![The launcher: a search box, every app, and the power buttons](screenshots/launcher.png) | ![The library desktop at 1920 by 1080](screenshots/desktop-1080p.png) |
 
 </details>
 
