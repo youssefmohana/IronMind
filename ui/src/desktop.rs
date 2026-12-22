@@ -315,10 +315,11 @@ impl<S: System> Desktop<S> {
             Window { app, rect: Rect::new(x, y, size.0, size.1), restore: None, shown: Shown::Closed }
         };
         let cpu_name = sys.cpu_name();
-        let mut wallpaper = wallpaper::draw(w, h);
-        let glass = wallpaper::frosted(&wallpaper, w, h);
-        let mut background = Canvas { w, h, px: core::mem::take(&mut wallpaper), clip: Rect::new(0, 0, w, h) };
-        if let Some(r) = hud_area(&background) {
+        let mut background = Canvas { w, h, px: Vec::new(), clip: Rect::new(0, 0, w, h) };
+        let hud = hud_area(&background);
+        background.px = wallpaper::draw(w, h, hud.map(core_center));
+        let glass = wallpaper::frosted(&background.px, w, h);
+        if let Some(r) = hud {
             hud_static(&mut background, r);
         }
         let wallpaper = background.px;
@@ -938,6 +939,15 @@ fn corners(c: &mut Canvas, r: Rect, color: Color) {
     }
 }
 
+/// A line of cyan light from `x0` to `x1`, brightest in the middle.
+fn edge_light(c: &mut Canvas, x0: i32, x1: i32, y: i32, strength: u32) {
+    let half = ((x1 - x0) / 2).max(1);
+    for x in x0..x1 {
+        let k = 256 - ((x - x0 - half).unsigned_abs() * 256 / half as u32).min(256);
+        c.set(x, y, theme::CYAN, strength * k / 256);
+    }
+}
+
 /// Radius of the system core, and where its center is in its area.
 const CORE: i32 = 150;
 
@@ -952,6 +962,14 @@ fn hud_static(c: &mut Canvas, r: Rect) {
     c.text(r.x + 6, r.y, "S Y S T E M    C O R E", theme::CYAN, Font::Small);
     c.tint(Rect::new(r.x + 6, r.y + 20, r.w - 12, 1), theme::CYAN, 70);
     c.ring(cx, cy, 0, radius + 4, 0, 3600, (0x04050B, 0x04050B), 150);
+    // Brackets on the diagonals, and a dashed track for the light that turns back.
+    for k in 0..4 {
+        let middle = 450 + k * 900;
+        c.ring(cx, cy, radius + 10, radius + 12, middle - 160, middle + 160, (theme::CYAN, theme::CYAN), 170);
+    }
+    for k in 0..72 {
+        c.ring(cx, cy, radius + 5, radius + 6, k * 50, k * 50 + 25, (theme::CYAN, theme::CYAN), 60);
+    }
     for k in 0..60 {
         let a = k as f32 * core::f32::consts::TAU / 60.0;
         let (sin, cos) = (libm::sinf(a), libm::cosf(a));
@@ -964,7 +982,16 @@ fn hud_static(c: &mut Canvas, r: Rect) {
         c.ring(cx, cy, inner, outer, 0, 3600, (0xFFFFFF, 0xFFFFFF), 18);
     }
     c.ring(cx, cy, 0, 78, 0, 3600, (0x0A0D1A, 0x0A0D1A), 235);
-    c.ring(cx, cy, 0, 62, 0, 3600, (theme::ACCENT, theme::ACCENT), 16);
+    // The reactor: ten coils round a middle that glows.
+    for k in 0..10 {
+        let (from, to) = (k * 360 + 40, k * 360 + 320);
+        c.ring(cx, cy, 64, 75, from, to, (0x142230, 0x142230), 256);
+        c.ring(cx, cy, 64, 66, from, to, (theme::CYAN, theme::CYAN), 150);
+        c.ring(cx, cy, 74, 75, from, to, (theme::CYAN, theme::CYAN), 60);
+    }
+    for (outer, strength) in [(62, 14), (46, 18), (30, 24)] {
+        c.ring(cx, cy, 0, outer, 0, 3600, (theme::CYAN, theme::CYAN), strength);
+    }
     c.ring(cx, cy, 77, 79, 0, 3600, (theme::CYAN, theme::CYAN), 110);
     c.picture(cx - 32, cy - 46, MID_LOGO, 256);
     c.text_center(cx, cy + 48, "CPU", theme::DIM, Font::Small);
@@ -991,6 +1018,8 @@ fn hud(ui: &mut Ui, r: Rect, s: &Snapshot, cpu_name: &str) {
     // A light going round shows that the system is alive.
     let turn = (s.stats.uptime_ms / 8 % 3600) as i32;
     c.ring(cx, cy, radius - 19, radius - 16, turn, turn + 500, (0x0A2A33, theme::CYAN), 256);
+    let back = 3600 - (s.stats.uptime_ms / 14 % 3600) as i32;
+    c.ring(cx, cy, radius + 4, radius + 7, back, back + 300, (0xFFC15E, 0x2A1204), 230);
 
     let cpu = *s.cpu.last().unwrap_or(&0) as i32;
     let pool = percent(s.stats.pool_used as u64, s.stats.pool_size as u64);
@@ -1044,7 +1073,11 @@ fn window_frame(ui: &mut Ui, win: &Window, focused: bool, glass: &[Color]) -> Re
 
     let title = Rect::new(r.x, r.y, r.w, TITLE);
     ui.canvas.clipped(title, |c| c.glass(r, radius, glass, theme::TITLE, if focused { 190 } else { 225 }));
-    ui.canvas.tint(Rect::new(r.x, r.y + TITLE - 1, r.w, 1), 0xFFFFFF, 16);
+    if focused {
+        edge_light(&mut ui.canvas, r.x + radius, r.right() - radius, r.y + TITLE - 1, 150);
+    } else {
+        ui.canvas.tint(Rect::new(r.x, r.y + TITLE - 1, r.w, 1), 0xFFFFFF, 16);
+    }
     let (edge, strength) = if focused { (theme::CYAN, 120) } else { (0xFFFFFF, 34) };
     ui.canvas.outline(r, radius, edge, strength);
     if focused && !full {
@@ -1101,6 +1134,7 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_key
     ui.canvas.glass(bar, 15, glass, theme::BAR, 150);
     ui.canvas.outline(bar, 15, 0xFFFFFF, 30);
     ui.canvas.tint(Rect::new(bar.x + 16, y, bar.w - 32, 1), 0xFFFFFF, 36);
+    edge_light(&mut ui.canvas, bar.x + 16, bar.right() - 16, bar.bottom() - 1, 170);
     ui.hit(Rect::new(0, 0, w, TOP), Action::Focus);
 
     let start = Rect::new(bar.x + 3, y + 1, 104, bar.h - 2);
@@ -1169,7 +1203,7 @@ fn dock(ui: &mut Ui, front: Option<App>, opened: &[App], visible: &[App], menu: 
     ui.canvas.shadow(r, 22, 120);
     ui.canvas.glass(r, 20, glass, 0x0A0C18, 150);
     ui.canvas.outline(r, 20, 0xFFFFFF, 34);
-    ui.canvas.tint(Rect::new(r.x + 20, r.y, r.w - 40, 1), 0xFFFFFF, 40);
+    edge_light(&mut ui.canvas, r.x + 20, r.right() - 20, r.y, 200);
     ui.hit(r, Action::Focus);
 
     let tile = Rect::new(r.x + 8 + (step - size) / 2, r.y + 7, size, size);

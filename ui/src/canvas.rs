@@ -93,7 +93,12 @@ impl Font {
     }
 
     fn find(data: &'static [u8], c: char) -> Option<Glyph> {
-        Self::glyph(data, c).or_else(|| Self::glyph(data, '\u{FFFD}')).or_else(|| Self::glyph(data, '?'))
+        // Fonts without Eastern Arabic digits, such as the huge one, show the Western digit.
+        let western = |c: char| ('\u{660}'..='\u{669}').contains(&c).then(|| char::from(b'0' + (c as u32 - 0x660) as u8));
+        Self::glyph(data, c)
+            .or_else(|| western(c).and_then(|d| Self::glyph(data, d)))
+            .or_else(|| Self::glyph(data, '\u{FFFD}'))
+            .or_else(|| Self::glyph(data, '?'))
     }
 
     /// Width of one character of the monospaced fonts.
@@ -423,6 +428,10 @@ impl Canvas {
         let span = if to - from >= 3600 { 3600 } else { span };
         let area = Rect::new(cx - outer - 1, cy - outer - 1, 2 * outer + 3, 2 * outer + 3).intersect(self.clip);
         let (far, near) = ((outer + 1) as i64, (inner - 1) as i64);
+        // Pixels this far inside the band are fully covered, with no square root needed.
+        let solid = ((inner * 16 + 8).max(0) as i64, (outer * 16 - 8).max(0) as i64);
+        let solid = (solid.0 * solid.0, solid.1 * solid.1);
+        let whole = span == 3600 && colors.0 == colors.1;
         for y in area.y..area.bottom() {
             let dy = y - cy;
             let dy2 = (dy as i64) * (dy as i64);
@@ -437,10 +446,19 @@ impl Canvas {
             let xs = if hole < 0 { (cx - reach).max(area.x)..(cx + reach + 1).min(area.right()) } else { left.clone() };
             for x in xs.chain(if hole < 0 { 0..0 } else { right }) {
                 let dx = x - cx;
-                // Distance in sixteenths of a pixel.
-                let d = (((dx * dx + dy * dy) as i64) << 8).isqrt() as i32;
-                let cover = (outer * 16 + 8 - d).min(d - inner * 16 + 8).clamp(0, 16);
+                // Distance in sixteenths of a pixel, squared.
+                let d2 = ((dx * dx + dy * dy) as i64) << 8;
+                let cover = if d2 >= solid.0 && d2 <= solid.1 {
+                    16
+                } else {
+                    let d = d2.isqrt() as i32;
+                    (outer * 16 + 8 - d).min(d - inner * 16 + 8).clamp(0, 16)
+                };
                 if cover == 0 {
+                    continue;
+                }
+                if whole {
+                    self.set(x, y, colors.0, strength * cover as u32 / 16);
                     continue;
                 }
                 let along = (angle(dx, dy) - from).rem_euclid(3600);
@@ -520,6 +538,32 @@ fn corner_cover(radius: i32, dx: i32, dy: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rings_skip_square_roots_without_changing_a_pixel() {
+        for (inner, outer, from, to, colors) in
+            [(0, 40, 0, 3600, (0x38D6F5, 0x38D6F5)), (20, 34, 0, 3600, (1, 1)), (30, 31, 0, 3600, (7, 7)), (10, 40, 300, 2000, (0xFF0000, 0x00FF00))]
+        {
+            let mut fast = Canvas::new(100, 100);
+            fast.ring(50, 50, inner, outer, from, to, colors, 256);
+            // The same ring, one pixel at a time, the slow way.
+            let mut slow = Canvas::new(100, 100);
+            let span = if to - from >= 3600 { 3600 } else { (to - from).rem_euclid(3600).max(1) };
+            for y in 0..100 {
+                for x in 0..100 {
+                    let (dx, dy) = (x - 50, y - 50);
+                    let d = (((dx * dx + dy * dy) as i64) << 8).isqrt() as i32;
+                    let cover = (outer * 16 + 8 - d).min(d - inner * 16 + 8).clamp(0, 16);
+                    let along = (angle(dx, dy) - from).rem_euclid(3600);
+                    if cover > 0 && along < span {
+                        let color = if colors.0 == colors.1 { colors.0 } else { mix(colors.0, colors.1, (along * 256 / span) as u32) };
+                        slow.set(x, y, color, 256 * cover as u32 / 16);
+                    }
+                }
+            }
+            assert!(fast.px == slow.px, "ring {inner}..{outer}");
+        }
+    }
 
     #[test]
     fn angles_go_clockwise_from_the_top() {

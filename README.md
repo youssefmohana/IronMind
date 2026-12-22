@@ -27,7 +27,7 @@
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
-![The IronMind desktop: a large clock on the wallpaper, the system core ring, a card for a finished job, and the dock](screenshots/desktop.png)
+![The IronMind desktop: a holographic wallpaper of hexagons over a grid floor, a large clock reading All systems online, the reactor-style system core with its gauges, a card for a finished job, and the dock](screenshots/desktop.png)
 
 > [!IMPORTANT]
 > **IronMind is young.** It boots, runs its desktop, trains networks, chats with a language model and runs simple Windows programs, all on its own kernel. It has only been tested in virtual machines (QEMU, with and without KVM). It has no network yet. Do not install it on a PC you depend on.
@@ -40,7 +40,7 @@ IronMind boots from UEFI straight into its own kernel, with no Linux or Windows 
 
 | | How | You get |
 |---|---|---|
-| **In a window** | `wsl -e bash -l ./run.sh` from Windows, or `./run.sh` on Linux | IronMind in QEMU, with the desktop and sound |
+| **In a window** | `wsl -e bash -l ./run.sh` from Windows, or `./run.sh` on Linux | IronMind in QEMU, with the desktop and sound, at 1920 by 1080; `SCREEN=2560x1440 ./run.sh` for another size |
 | **In the browser** | `wsl -e bash -l ./demo.sh [folder with .gguf models]` and open <http://localhost:8080/vnc.html?autoconnect=1&resize=scale> | QEMU and noVNC in Docker, with KVM when the computer has it |
 
 Every step, the disk tool and the tests are in **[Getting started](docs/getting-started.md)**.
@@ -93,7 +93,8 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 <tr><td>
 
 **For everyday work**
-- A desktop with glass windows, a dock, a launcher, notifications and a live system core
+- A holographic desktop: hexagons and a grid floor, a reactor-style system core with live gauges, glass windows, a dock, a launcher, notifications and window snapping
+- Drawn at the screen's own resolution, up to 4K; a status update redraws in about 1.6 ms
 - Terminal, Files, Editor, Monitor, Calculator, Clock and Music
 - A shell with 128 commands, pipes, scripts and Tab completion
 
@@ -116,6 +117,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 | ![Neural Lab after training](screenshots/3-trained.png) | ![The Benchmark app](screenshots/benchmark.png) |
 | ![Files and Editor](screenshots/4-editor.png) | ![Music playing](screenshots/7-music.png) |
 | ![The terminal in Arabic](screenshots/arabic-terminal.png) | ![The launcher in Arabic](screenshots/arabic-menu.png) |
+| ![The launcher: a search box, every app, and the power buttons](screenshots/launcher.png) | ![The desktop at 1920 by 1080, as IronMind boots in QEMU](screenshots/desktop-1080p.png) |
 
 </details>
 
@@ -163,7 +165,7 @@ Nothing is sized for one machine: IronMind reads the firmware's memory map at bo
 
 Jobs that may run at once grow with the pool too: one per 32 MB, from 8 to 56. The task, job and program tables are sized from that number at boot.
 
-The kernel heap includes the desktop's screen buffers, about 15 MB at QEMU's screen size. The `mem` command shows these numbers on any PC.
+The kernel heap includes the desktop's four screen buffers, 16 bytes a pixel: 15 MB at 1280 by 800, where the table was measured, and 32 MB at 1920 by 1080, where `./run.sh` starts. The `mem` command shows these numbers on any PC.
 
 ### A language model answering
 

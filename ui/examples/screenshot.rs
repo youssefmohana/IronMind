@@ -86,8 +86,8 @@ impl sh::Os for Disk {
     }
     fn facts(&mut self) -> sh::Facts {
         sh::Facts {
-            cpu: "AMD Ryzen 9 7950X 16-Core Processor".into(),
-            mhz: 4491,
+            cpu: host_cpu("model name").unwrap_or_else(|| "this computer".into()),
+            mhz: host_cpu("cpu MHz").and_then(|m| m.split('.').next()?.parse().ok()).unwrap_or(0),
             cores: 8,
             vectors: "AVX2",
             pool_used: 24 << 20,
@@ -236,6 +236,13 @@ fn disk() -> Disk {
     Disk { files, out: Vec::new(), open: None }
 }
 
+/// A line of /proc/cpuinfo, so that pictures show the computer they were made on.
+fn host_cpu(key: &str) -> Option<String> {
+    let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with(key))?;
+    Some(line.split_once(':')?.1.trim().to_string())
+}
+
 fn main() {
     let path = std::env::args().nth(1).expect("output path");
     let mut training = Training::EMPTY;
@@ -273,10 +280,22 @@ fn main() {
             chat.push(text.as_bytes());
         }
     }
-    let (w, h) = (1280usize, 800usize);
+    // SIZE=1920x1080 for another screen.
+    let size = std::env::var("SIZE").unwrap_or_else(|_| "1280x800".into());
+    let (w, h) = size.split_once('x').map(|(w, h)| (w.parse().expect("width"), h.parse().expect("height"))).expect("SIZE as WxH");
     let host = Host { training, scores, chat, ticks: 0.into(), shell: sh::Shell::new(true), disk: disk() };
+    let start = std::time::Instant::now();
     let mut d = Desktop::new(w as i32, h as i32, host);
     let mut screen = vec![0u32; w * h];
+    d.frame(|x, y, row| screen[y * w + x..][..row.len()].copy_from_slice(row));
+    let first = start.elapsed();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        d.refresh();
+        d.frame(|x, y, row| screen[y * w + x..][..row.len()].copy_from_slice(row));
+    }
+    // To stderr, so that the image on stdout-free runs stays the only output.
+    eprintln!("wallpaper and first frame {:.1} ms, a live update {:.2} ms", first.as_secs_f64() * 1e3, start.elapsed().as_secs_f64() * 10.0);
     for step in std::env::args().skip(2) {
         let mut keys = Vec::new();
         if let Some(text) = step.strip_prefix("type:") {

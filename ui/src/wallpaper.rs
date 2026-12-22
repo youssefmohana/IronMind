@@ -1,34 +1,45 @@
-//! The desktop background: deep space with nebulas, a planet rising at the bottom
-//! with a glowing atmosphere, a moon and stars. Also the frosted copy that glass
-//! windows show through.
+//! The desktop background: a dark holographic workshop. A cyan light behind the
+//! system core, warm iron glows low at the edges, a faint grid of hexagons that
+//! grows brighter near the core, a grid floor running to a glowing horizon, and
+//! scan lines. Also the frosted copy that glass windows show through.
+//!
+//! Drawn once, with whole numbers only, so it costs nothing while the desktop runs.
 
 use crate::canvas::{mix, Canvas, Color};
 use alloc::{vec, vec::Vec};
 
 /// The sky is computed for every 8th pixel and blended in between.
 const STEP: usize = 8;
-const TOP: [i32; 3] = [2, 3, 10];
-const BOTTOM: [i32; 3] = [9, 6, 24];
-/// Nebulas: center and size in percent of the screen, waves, color.
-const LIGHTS: [(i32, i32, i32, i32, f32, [i32; 3]); 6] = [
-    (8, 18, 42, 24, 1.4, [16, 110, 160]),
-    (42, 30, 46, 18, 1.0, [58, 30, 130]),
-    (88, 20, 36, 24, 1.7, [130, 26, 100]),
-    (74, 62, 46, 18, 1.2, [190, 70, 24]),
-    (16, 70, 40, 20, 0.9, [18, 80, 140]),
-    (50, 96, 70, 22, 0.8, [40, 18, 90]),
+const TOP: [i32; 3] = [2, 5, 11];
+const BOTTOM: [i32; 3] = [3, 6, 12];
+/// Lights: center and size in percent of the screen, color. The first follows the core.
+const LIGHTS: [(i32, i32, i32, i32, [i32; 3]); 5] = [
+    (84, 38, 30, 44, [16, 110, 150]),
+    (20, 18, 44, 30, [8, 44, 92]),
+    (4, 104, 40, 36, [150, 30, 16]),
+    (50, 72, 64, 9, [16, 84, 120]),
+    (98, 104, 34, 30, [150, 88, 18]),
 ];
+/// The holographic cyan, and the warm iron color at the edges of the floor.
+const HOLO: Color = 0x38D6F5;
+const IRON: Color = 0xFF8A3D;
+/// Hexagons with flat tops: a step across, a step down, and the distance from
+/// the middle to an edge, in pixels.
+const HEX_ACROSS: i32 = 36;
+const HEX_DOWN: i32 = 42;
+const HEX_EDGE: i32 = 21;
 
 /// Color in 1/256ths of a level, red first.
-fn sky(x: i32, y: i32, w: i32, h: i32, waves: &[i32; LIGHTS.len()]) -> [i32; 3] {
+fn sky(x: i32, y: i32, w: i32, h: i32, core: (i32, i32)) -> [i32; 3] {
     let mut c = [0; 3];
     for i in 0..3 {
         c[i] = (TOP[i] * (h - y) + BOTTOM[i] * y) * 256 / h;
     }
-    for ((cx, cy, rx, ry, _, color), wave) in LIGHTS.into_iter().zip(waves) {
+    for (k, (cx, cy, rx, ry, color)) in LIGHTS.into_iter().enumerate() {
+        let (cx, cy) = if k == 0 { core } else { (cx * w / 100, cy * h / 100) };
         // Distances where 1024 is the edge of the light.
-        let dx = (x * 100 - cx * w) as i64 * 1024 / (rx * w) as i64;
-        let dy = (y * 100 - cy * h - wave) as i64 * 1024 / (ry * h) as i64;
+        let dx = (x - cx) as i64 * 1024 / (rx * w / 100) as i64;
+        let dy = (y - cy) as i64 * 1024 / (ry * h / 100) as i64;
         let left = 1024 - ((dx * dx + dy * dy) >> 10);
         if left > 0 {
             let glow = (left * left >> 10) as i32;
@@ -40,30 +51,17 @@ fn sky(x: i32, y: i32, w: i32, h: i32, waves: &[i32; LIGHTS.len()]) -> [i32; 3] 
     c
 }
 
-/// Where the planet is: center and radius.
-fn planet(w: i32, h: i32) -> (i32, i32, i32) {
-    (w * 58 / 100, h + h * 52 / 100, h * 86 / 100)
+/// Where the floor meets the sky.
+fn horizon(h: i32) -> i32 {
+    h * 70 / 100
 }
 
-const RIM_LEFT: Color = 0x38D6FF;
-const RIM_RIGHT: Color = 0xFF7A2E;
-
-pub fn draw(w: i32, h: i32) -> Vec<Color> {
+/// The background for a screen of `w` by `h`, with the system core centered at `core`.
+pub fn draw(w: i32, h: i32, core: Option<(i32, i32)>) -> Vec<Color> {
+    let core = core.unwrap_or((w * 84 / 100, h * 38 / 100));
     let mut canvas = Canvas::new(w, h);
     let cols = w as usize / STEP + 2;
-    // Computed once, because the kernel has no hardware floating point.
-    let waves: Vec<[i32; LIGHTS.len()]> = (0..cols)
-        .map(|col| {
-            let angle = (col * STEP) as f32 / w as f32 * core::f32::consts::TAU;
-            LIGHTS.map(|(cx, _, _, _, waves, _)| {
-                let wave = libm::sinf(angle * waves + cx as f32) * 3.5 + libm::sinf(angle * waves * 2.7) * 1.5;
-                (wave * h as f32) as i32
-            })
-        })
-        .collect();
-    let line = |row: usize| -> Vec<[i32; 3]> {
-        (0..cols).map(|col| sky((col * STEP) as i32, (row * STEP) as i32, w, h, &waves[col])).collect()
-    };
+    let line = |row: usize| -> Vec<[i32; 3]> { (0..cols).map(|col| sky((col * STEP) as i32, (row * STEP) as i32, w, h, core)).collect() };
     // A pattern of small steps hides the edges between neighbouring levels.
     const DITHER: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
     let (mut above, mut below) = (vec![[0; 3]; cols], line(0));
@@ -84,108 +82,101 @@ pub fn draw(w: i32, h: i32) -> Vec<Color> {
             *p = level(0) << 16 | level(1) << 8 | level(2);
         }
     }
-
-    let mut seed = 0x9E37_79B9u32;
-    let mut random = |below: i32| {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        (seed >> 8) as i32 % below.max(1)
-    };
-    let tints = [0xE8F0FF, 0xBFEFFF, 0xFFE2C8, 0xD8D0FF];
-    for i in 0..w * h / 3500 {
-        let (x, y) = (random(w), random(h * 6 / 7));
-        let light = 30 + random(160) as u32;
-        let tint = tints[random(4) as usize];
-        canvas.set(x, y, tint, light);
-        if i % 11 == 0 {
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                canvas.set(x + dx, y + dy, tint, light / 3);
-            }
-            canvas.set(x, y, 0xFFFFFF, 230);
-        }
-        if i % 97 == 0 {
-            // A bright star with rays.
-            for k in 2..7 {
-                let a = 150 - k as u32 * 22;
-                for (dx, dy) in [(k, 0), (-k, 0), (0, k), (0, -k)] {
-                    canvas.set(x + dx, y + dy, tint, a);
-                }
-            }
+    hexagons(&mut canvas, core);
+    floor(&mut canvas);
+    // Scan lines, as on a projected display.
+    for y in (0..h).step_by(3) {
+        for p in canvas.row_mut(y) {
+            *p = mix(*p, 0x000000, 26);
         }
     }
-
-    moon(&mut canvas, w * 12 / 100, h * 20 / 100, (h / 30).max(8));
-    horizon(&mut canvas);
     canvas.px
 }
 
-/// A small moon, lit from the bottom right by the planet's sun.
-fn moon(c: &mut Canvas, cx: i32, cy: i32, r: i32) {
-    let reach = r + r;
-    for y in cy - reach..cy + reach {
-        for x in cx - reach..cx + reach {
-            let (dx, dy) = (x - cx, y - cy);
-            let d = (((dx * dx + dy * dy) as i64) << 8).isqrt() as i32; // sixteenths
-            if d < r * 16 + 8 {
-                let cover = (r * 16 + 8 - d).clamp(0, 16) as u32 * 16;
-                // Lit where it faces the light.
-                let light = ((dx + dy) * 256 / (2 * r) + 128).clamp(0, 256) as u32;
-                let surface = mix(0x1A2033, 0xC9D6EE, light);
-                c.set(x, y, surface, cover);
-            } else {
-                let left = reach * 16 - d;
-                if left > 0 {
-                    c.set(x, y, 0x7FB8FF, (left * left / (r * r * 4)).min(60) as u32);
-                }
+/// Distance from (dx, dy), in sixteenths of a pixel, to the middle of a hexagon,
+/// measured so that its edge is HEX_EDGE * 16 all round.
+fn hex_norm(dx: i32, dy: i32) -> i32 {
+    let (dx, dy) = (dx.abs(), dy.abs());
+    // 222/256 is about the sine of 60 degrees.
+    dy.max((dx * 222 + dy * 128) >> 8)
+}
+
+/// How far (x, y) is from the nearest edge of a hexagon, in sixteenths of a pixel.
+fn hex_edge(x: i32, y: i32) -> i32 {
+    let (px, py) = (x * 16 + 8, y * 16 + 8);
+    let col = x.div_euclid(HEX_ACROSS);
+    let mut nearest = i32::MAX;
+    for c in [col, col + 1] {
+        let shift = if c.rem_euclid(2) == 1 { HEX_EDGE } else { 0 };
+        let row = (y - shift + HEX_DOWN / 2).div_euclid(HEX_DOWN);
+        for r in [row - 1, row, row + 1] {
+            let (cx, cy) = (c * HEX_ACROSS * 16, (r * HEX_DOWN + shift) * 16);
+            nearest = nearest.min(hex_norm(px - cx, py - cy));
+        }
+    }
+    HEX_EDGE * 16 - nearest
+}
+
+/// Thin cyan hexagons over the sky, bright near the core and faint far from it.
+fn hexagons(c: &mut Canvas, core: (i32, i32)) {
+    let (w, top) = (c.w, horizon(c.h));
+    let reach = (w * 45 / 100) as i64;
+    for y in 0..top {
+        // Fade out towards the horizon, where the floor takes over.
+        let fade = ((top - y) * 256 / (top / 5).max(1)).min(256) as u32;
+        for x in 0..w {
+            let edge = hex_edge(x, y);
+            if edge >= 24 {
+                continue;
             }
+            let (dx, dy) = ((x - core.0) as i64, (y - core.1) as i64);
+            let near = (256 - (dx * dx + dy * dy) * 256 / (reach * reach)).max(0) as u32;
+            let strength = (12 + near * 70 / 256) * fade / 256;
+            c.set(x, y, HOLO, strength * (24 - edge) as u32 / 24);
         }
     }
 }
 
-/// The planet rising at the bottom, with a thin bright rim and a wide glow.
-fn horizon(c: &mut Canvas) {
+/// A grid on the floor, running away to the horizon: cyan in the middle and iron
+/// at the sides, with a bright line where it meets the sky.
+fn floor(c: &mut Canvas) {
     let (w, h) = (c.w, c.h);
-    let (cx, cy, r) = planet(w, h);
-    let glow = h / 6;
-    let top = (cy - r - glow).max(0);
-    for y in top..h {
+    let top = horizon(h);
+    let depth = (h - top).max(1);
+    let middle = w / 2;
+    // How tall a row of the grid is near the bottom, and how wide a column.
+    let near = (depth * depth / 40).max(1) as i64;
+    let across = 6i64;
+    for y in top + 1..h {
+        let t = (y - top) as i64;
+        // Fade in from the horizon, where the lines would crowd together.
+        let fade = (t * t * 256 / (depth as i64 * depth as i64)).min(256) as u32;
+        // Rows: the position along the floor in 256ths of a row, and how much it
+        // changes from one pixel row to the next.
+        let along = near * 256 / t;
+        let per_row = (near * 256 / (t * t)).max(1);
+        let row_off = (along % 256).min(256 - along % 256);
+        let row_cover = (256 - row_off * 256 / per_row).max(0) as u32;
+        let per_px = (256 * across / t).max(1);
         for x in 0..w {
-            let (dx, dy) = ((x - cx) as i64, (y - cy) as i64);
-            let d = ((dx * dx + dy * dy) << 8).isqrt() as i32; // sixteenths
-            let edge = r * 16 - d;
-            // Rim color by where along the arc: cyan on the left, orange on the right.
-            let along = ((x - (cx - r)) * 256 / (2 * r)).clamp(0, 256) as u32;
-            let rim = mix(RIM_LEFT, RIM_RIGHT, along);
-            // How much the light shines here: most at the top of the arc.
-            let facing = ((cy - y) * 256 / r).clamp(0, 256) as u32;
-            if edge > 0 {
-                // The planet: dark, a little lighter towards the rim.
-                let depth = edge / 16;
-                let mut color = mix(0x03040A, 0x0B1020, (256 - (depth * 256 / (r / 2)).min(256)) as u32);
-                if depth < 40 {
-                    let k = (40 - depth) as u32;
-                    color = mix(color, rim, k * k * facing / 1600 * 120 / 256);
-                }
-                // Faint rings, as on a map of heights.
-                if depth > 6 && depth % 28 == 0 {
-                    color = mix(color, rim, 14 * facing / 256);
-                }
-                let cover = edge.min(16) as u32 * 16;
-                c.set(x, y, color, cover);
-                if edge < 40 {
-                    c.set(x, y, mix(rim, 0xFFFFFF, 90), (40 - edge) as u32 * facing / 48);
-                }
-            } else {
-                let out = -edge / 16;
-                if out < glow {
-                    let k = (glow - out) as u32 * 256 / glow as u32;
-                    c.set(x, y, rim, (k * k >> 8) * facing / 256 * 150 / 256);
-                    if out < 3 {
-                        c.set(x, y, mix(rim, 0xFFFFFF, 120), (3 - out) as u32 * facing / 4);
-                    }
-                }
+            let side = (x - middle) as i64;
+            let v = (side * 256 * across / t).rem_euclid(256);
+            let col_cover = (256 - v.min(256 - v) * 256 / per_px).max(0) as u32;
+            let cover = row_cover.max(col_cover).min(256);
+            if cover == 0 {
+                continue;
             }
+            let color = mix(HOLO, IRON, (side.unsigned_abs() * 256 / middle as u64).min(256) as u32);
+            c.set(x, y, color, cover * fade / 256 * 110 / 256);
+        }
+    }
+    // The horizon: a bright line that fades towards the sides, over a soft glow.
+    for x in 0..w {
+        let side = (x - middle).unsigned_abs();
+        let k = 256u32.saturating_sub(side * 256 / middle as u32);
+        let k = k * k / 256;
+        for (dy, a) in [(-3, 20), (-2, 40), (-1, 90), (0, 220), (1, 90), (2, 40), (3, 20)] {
+            c.set(x, top + dy, mix(HOLO, 0xFFFFFF, 60), a * k / 256);
         }
     }
 }
