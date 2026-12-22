@@ -3,6 +3,7 @@ name = "sh"
 version = "0.1.0"
 authors = ["Youssef A. Mehanna"]
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "The RustOS shell: command language and commands. no_std, testable on the host."
 
 [dependencies]

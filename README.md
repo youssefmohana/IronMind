@@ -11,7 +11,8 @@
 <b><a href="docs/arabic.md">العربية</a></b> ·
 <b><a href="#next-steps">Roadmap</a></b> ·
 <b><a href="#join-in">Join in</a></b> ·
-<b><a href="#credits">Credits</a></b>
+<b><a href="#credits">Credits</a></b> ·
+<b><a href="#license">License</a></b>
 </p>
 
 <p align="center">
@@ -20,6 +21,7 @@
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
 <img src="https://img.shields.io/badge/tests-boots%20%2B%2031%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 31 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
+<img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-8D93A8?style=flat-square" alt="License: MIT or Apache 2.0">
 <img src="https://img.shields.io/badge/roadmap-6%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 6 of 12 steps done">
 <img src="https://img.shields.io/badge/contributions-welcome-3CC8B4?style=flat-square" alt="Contributions welcome">
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
@@ -465,5 +467,11 @@ Details are in [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Ple
 <td align="center" width="50%"><b>Claude</b> (Anthropic)<br><sub>Contributor</sub><br><br>Helped with the UI and UX: the desktop, the dock, notifications and the look of the shell.</td>
 </tr>
 </table>
+
+## License
+
+IronMind is free and open source, under your choice of the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), as most Rust projects are.
+
+Unless you say otherwise, anything you contribute is licensed the same way, with no extra terms.
 
 <p align="center"><sub>Made in Egypt, for developers everywhere, in English and العربية.<br>If IronMind made you smile, give it a ⭐ so more people find it.</sub></p>
