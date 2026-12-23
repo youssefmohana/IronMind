@@ -20,7 +20,7 @@
 <img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
 <img src="https://img.shields.io/badge/boots-UEFI%20x86--64-3FE0F0?style=flat-square" alt="Boots on UEFI x86-64">
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
-<img src="https://img.shields.io/badge/tests-boots%20%2B%2062%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 62 system checks">
+<img src="https://img.shields.io/badge/tests-boots%20%2B%2061%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 61 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
 <img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-8D93A8?style=flat-square" alt="License: MIT or Apache 2.0">
 <img src="https://img.shields.io/badge/roadmap-6%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 6 of 12 steps done">
