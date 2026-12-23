@@ -4,6 +4,10 @@
 !ai
 !bench
 !wasm
+!pe
+!team
+!rt
+!programs
 !fs
 !llm
 !sh
