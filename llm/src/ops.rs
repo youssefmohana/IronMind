@@ -2,7 +2,8 @@
 //!
 //! Assembly because the kernel is compiled without hardware floating point (see
 //! `ai::simd`). All results go through memory, since the kernel and the host
-//! disagree on how functions return floats. Only xmm0-xmm5 are used.
+//! disagree on how functions return floats. Only xmm0-xmm5 are used,
+//! except where a function saves the others.
 
 use ai::{parallel::for_pieces, simd::avx2};
 use alloc::{vec, vec::Vec};
@@ -34,14 +35,11 @@ rustos_llm_one:   .fill 8, 4, 0x3f800000
 rustos_llm_bias:  .fill 8, 4, 127
 rustos_llm_nib:    .fill 32, 1, 0x0f
 rustos_llm_three:  .fill 32, 1, 0x03
-rustos_llm_x20:    .fill 32, 1, 0x20
 rustos_llm_x30:    .fill 32, 1, 0x30
 rustos_llm_up:     .long 4, 4, 4, 4, 2, 2, 2, 2
 rustos_llm_down:   .long 0, 0, 0, 0, 2, 2, 2, 2
-rustos_llm_lo16:   .fill 16, 1, 0
-                   .fill 16, 1, 2
-rustos_llm_hi16:   .fill 16, 1, 1
-                   .fill 16, 1, 3
+rustos_llm_halves: .byte 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15
+                   .fill 16, 1, 0
 rustos_llm_x10:    .fill 32, 1, 0x10
 rustos_llm_bits:   .quad 0x8040201008040201, 0x8040201008040201, 0x8040201008040201, 0x8040201008040201
 rustos_llm_spread: .fill 8, 1, 0
@@ -294,80 +292,13 @@ rustos_llm_max:
     vzeroupper
     ret
 
-# Register \to = the products of a pair of packed blocks and x, as 8 sums: the
-# first 4 for the first block, the others for the second. \k: the pair, 0-3.
-# Uses ymm1, ymm2 and ymm5. The target may be ymm2.
-.macro LLM_PAIR to, k
-    vmovdqu ymm1, ymmword ptr [r8 + 32 * \k]
-    vpsrlw ymm2, ymm1, 4
-    vpand ymm1, ymm1, ymmword ptr [rip + rustos_llm_nib]
-    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_nib]
-    test r9, r9
-    jz 1f
-    # The fifth bits: bit i of the word becomes 16 in byte i.
-    vpbroadcastd ymm5, dword ptr [r9 + rbx * 4 + 8 * \k]
-    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_spread]
-    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_bits]
-    vpcmpeqb ymm5, ymm5, ymmword ptr [rip + rustos_llm_bits]
-    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_x10]
-    vpor ymm1, ymm1, ymm5
-    vpbroadcastd ymm5, dword ptr [r9 + rbx * 4 + 8 * \k + 4]
-    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_spread]
-    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_bits]
-    vpcmpeqb ymm5, ymm5, ymmword ptr [rip + rustos_llm_bits]
-    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_x10]
-    vpor ymm2, ymm2, ymm5
-1:
-    vpmaddubsw ymm1, ymm1, ymmword ptr [rax + 64 * \k]
-    vpmaddubsw ymm2, ymm2, ymmword ptr [rax + 64 * \k + 32]
-    vpaddw ymm\to, ymm1, ymm2
-    vpmaddwd ymm\to, ymm\to, ymmword ptr [rip + rustos_llm_ones16]
-.endm
-
-# Register \to = Q6_K's products of a pair of blocks and x, as 8 sums: the first
-# 4 for block A, the others for B. Values are 4 bits at r8 laid out as for
-# LLM_PAIR, and 2 more at r9, 16 bytes per pair: byte j holds the top bits of
-# value j of A, of B, value 16 + j of A, of B. Each sum is scale * (q - 32) * x,
-# with the scale of each 16 values from the 4 bytes at r13 (A low, A high,
-# B low, B high). Uses ymm1, ymm2 and ymm5. The target may be ymm2.
-.macro LLM_PAIR6 to, k
-    vbroadcasti128 ymm5, xmmword ptr [r9 + 16 * \k]
-    vpsllvd ymm1, ymm5, ymmword ptr [rip + rustos_llm_up]
-    vpsrlvd ymm5, ymm5, ymmword ptr [rip + rustos_llm_down]
-    vpand ymm1, ymm1, ymmword ptr [rip + rustos_llm_x30]
-    vpand ymm5, ymm5, ymmword ptr [rip + rustos_llm_x30]
-    vmovdqu ymm2, ymmword ptr [r8 + 32 * \k]
-    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_nib]
-    vpor ymm1, ymm1, ymm2
-    vmovdqu ymm2, ymmword ptr [r8 + 32 * \k]
-    vpsrlw ymm2, ymm2, 4
-    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_nib]
-    vpor ymm2, ymm2, ymm5
-    # q * x - 32 * x, in pairs of values: at most 63 * 127 * 2 + 32 * 128 * 2.
-    vpmaddubsw ymm1, ymm1, ymmword ptr [rax + 64 * \k]
-    vpmaddubsw ymm2, ymm2, ymmword ptr [rax + 64 * \k + 32]
-    vmovdqu ymm5, ymmword ptr [rip + rustos_llm_x20]
-    vpmaddubsw ymm5, ymm5, ymmword ptr [rax + 64 * \k]
-    vpsubw ymm1, ymm1, ymm5
-    vmovdqu ymm5, ymmword ptr [rip + rustos_llm_x20]
-    vpmaddubsw ymm5, ymm5, ymmword ptr [rax + 64 * \k + 32]
-    vpsubw ymm2, ymm2, ymm5
-    # Each lane's scale in every word: the byte twice, shifted down with its sign.
-    vpbroadcastd ymm5, dword ptr [r13 + 4 * \k]
-    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_lo16]
-    vpsraw ymm5, ymm5, 8
-    vpmaddwd ymm1, ymm1, ymm5
-    vpbroadcastd ymm5, dword ptr [r13 + 4 * \k]
-    vpshufb ymm5, ymm5, ymmword ptr [rip + rustos_llm_hi16]
-    vpsraw ymm5, ymm5, 8
-    vpmaddwd ymm2, ymm2, ymm5
-    vpaddd ymm\to, ymm1, ymm2
-.endm
-
-# rcx: pointer to MatVec6. Blocks per row: a multiple of 8, so each 8 blocks are
-# one Q6_K group of 256 with one factor.
-.globl rustos_llm_matvec6
-rustos_llm_matvec6:
+# The products below take up to 8 vectors x at once: weights are read and unpacked
+# once for all of them, 8 blocks at a time into ymm0-ymm7, two registers for each
+# pair of blocks A, B (one of them in each lane). Row r's sums for vector j are at
+# rsp + 32 * j until the row ends.
+.macro LLM_ENTER
+    push rbp
+    mov rbp, rsp
     push rbx
     push rsi
     push rdi
@@ -375,231 +306,405 @@ rustos_llm_matvec6:
     push r13
     push r14
     push r15
+    sub rsp, 424
+    and rsp, -32
+.irp i, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    vmovups xmmword ptr [rsp + 256 + 16 * (\i - 6)], xmm\i
+.endr
     mov rdi, rcx
+.endm
+
+.macro LLM_LEAVE
+.irp i, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    vmovups xmm\i, xmmword ptr [rsp + 256 + 16 * (\i - 6)]
+.endr
+    vzeroupper
+    lea rsp, [rbp - 56]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    pop rbp
+    ret
+.endm
+
+.macro LLM_ROW_START
+    vxorps xmm0, xmm0, xmm0
+.irp i, 0, 1, 2, 3, 4, 5, 6, 7
+    vmovaps ymmword ptr [rsp + 32 * \i], ymm0
+.endr
+    xor ebx, ebx
+.endm
+
+# Start with the first vector: at rsi, its sums at rax, r12 vectors to go.
+.macro LLM_FIRST
+    mov rsi, [rdi + 32]
+    mov r12, [rdi + 40]
+    mov rax, rsp
+.endm
+
+.macro LLM_NEXT label
+    add rsi, 32
+    add rax, 32
+    dec r12
+    jnz \label
+.endm
+
+# xmm0 = the sum of the 8 sums at rax
+.macro LLM_ROW_SUM
+    vmovaps ymm0, ymmword ptr [rax]
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+.endm
+
+# Registers \u, \v = values 0-15 and 16-31 of pair \k, 4 bits each from r8, and a
+# fifth from r9 unless that is 0. Uses ymm15.
+.macro LLM_UNPACK4 u, v, k
+    vmovdqu ymm\u, ymmword ptr [r8 + 32 * \k]
+    vpsrlw ymm\v, ymm\u, 4
+    vpand ymm\u, ymm\u, ymmword ptr [rip + rustos_llm_nib]
+    vpand ymm\v, ymm\v, ymmword ptr [rip + rustos_llm_nib]
+    test r9, r9
+    jz 1f
+    # Bit i of the word becomes 16 in byte i.
+    vpbroadcastd ymm15, dword ptr [r9 + rbx * 4 + 8 * \k]
+    vpshufb ymm15, ymm15, ymmword ptr [rip + rustos_llm_spread]
+    vpand ymm15, ymm15, ymmword ptr [rip + rustos_llm_bits]
+    vpcmpeqb ymm15, ymm15, ymmword ptr [rip + rustos_llm_bits]
+    vpand ymm15, ymm15, ymmword ptr [rip + rustos_llm_x10]
+    vpor ymm\u, ymm\u, ymm15
+    vpbroadcastd ymm15, dword ptr [r9 + rbx * 4 + 8 * \k + 4]
+    vpshufb ymm15, ymm15, ymmword ptr [rip + rustos_llm_spread]
+    vpand ymm15, ymm15, ymmword ptr [rip + rustos_llm_bits]
+    vpcmpeqb ymm15, ymm15, ymmword ptr [rip + rustos_llm_bits]
+    vpand ymm15, ymm15, ymmword ptr [rip + rustos_llm_x10]
+    vpor ymm\v, ymm\v, ymm15
+1:
+.endm
+
+# The same for 2-bit values: 16 bytes per pair, byte j holding value j of A, of B,
+# value 16 + j of A, of B, two bits each from the lowest.
+.macro LLM_UNPACK2 u, v, k
+    vbroadcasti128 ymm15, xmmword ptr [r8 + 16 * \k]
+    vpsrlw ymm\u, ymm15, 2
+    vpblendd ymm\u, ymm15, ymm\u, 0xF0
+    vpsrlw ymm\v, ymm15, 4
+    vpsrlw ymm15, ymm15, 6
+    vpblendd ymm\v, ymm\v, ymm15, 0xF0
+    vpand ymm\u, ymm\u, ymmword ptr [rip + rustos_llm_three]
+    vpand ymm\v, ymm\v, ymmword ptr [rip + rustos_llm_three]
+.endm
+
+# Register \to = the products of a pair's values in \u, \v and x at r15, as 8 sums.
+.macro LLM_PAIR to, u, v, k
+    vpmaddubsw ymm14, ymm\u, ymmword ptr [r15 + 64 * \k]
+    vpmaddubsw ymm15, ymm\v, ymmword ptr [r15 + 64 * \k + 32]
+    vpaddw ymm14, ymm14, ymm15
+    vpmaddwd ymm\to, ymm14, ymmword ptr [rip + rustos_llm_ones16]
+.endm
+
+# Register \to = the 8 sums of a pair of blocks: unpacked values in \u and \v, x at
+# r15 + \at, scales in ymm8, of which \pick takes this pair's.
+.macro LLM_PAIR6 to, u, v, pick, at
+    vpmaddubsw ymm14, ymm\u, ymmword ptr [r15 + \at]
+    vpmaddubsw ymm15, ymm\v, ymmword ptr [r15 + \at + 32]
+    vpaddw ymm14, ymm14, ymm15
+    vpshufd ymm15, ymm8, \pick
+    vpmaddwd ymm\to, ymm14, ymm15
+.endm
+
+# rcx: pointer to MatVec6. Q6_K weights times several vectors. A row is whole groups of 8 blocks = 256 values.
+# q is 4 bits at r8 laid out as for LLM_UNPACK4 and 2 more at r9, 16 bytes per pair of
+# blocks: byte j holds the top bits of value j of A, of B, value 16 + j of A, of B.
+# The unpacked values are interleaved, two of the first 16 and two of the last, so
+# that one product with (scale, scale) pairs serves both halves of a block. The sums
+# are of scale * q * x; 32 * scale * x comes off at the end from the sums of x.
+.globl rustos_llm_matvec6
+rustos_llm_matvec6:
+    LLM_ENTER
     mov r8, [rdi]
     mov r9, [rdi + 8]
     mov r13, [rdi + 16]
     mov rdx, [rdi + 24]
-    mov r12, [rdi + 40]
-    mov r10, [rdi + 48]
-    mov r11, [rdi + 56]
-    mov rcx, [rdi + 64]
+    mov r11, [rdi + 48]
+    mov rcx, [rdi + 56]
+    xor r10d, r10d
 2:
-    test rcx, rcx
-    jz 9f
-    vxorps xmm0, xmm0, xmm0
-    xor ebx, ebx
-    mov rax, [rdi + 32]
+    LLM_ROW_START
 3:
-    # Eight blocks at a time, their sums in the order 0 2 4 6 1 3 5 7.
-    cmp rbx, r11
-    jae 8f
-    LLM_PAIR6 3, 0
-    LLM_PAIR6 4, 1
-    vphaddd ymm3, ymm3, ymm4
-    LLM_PAIR6 4, 2
-    LLM_PAIR6 2, 3
-    vphaddd ymm4, ymm4, ymm2
-    vphaddd ymm3, ymm3, ymm4
-    vcvtdq2ps ymm3, ymm3
-    vbroadcastss ymm4, dword ptr [rdx]
-    vmulps ymm3, ymm3, ymm4
-    vfmadd231ps ymm0, ymm3, ymmword ptr [r12 + rbx * 4]
+.irp k, 0, 1, 2, 3
+    vbroadcasti128 ymm15, xmmword ptr [r9 + 16 * \k]
+    vpsllvd ymm13, ymm15, ymmword ptr [rip + rustos_llm_up]
+    vpsrlvd ymm14, ymm15, ymmword ptr [rip + rustos_llm_down]
+    vpand ymm13, ymm13, ymmword ptr [rip + rustos_llm_x30]
+    vpand ymm14, ymm14, ymmword ptr [rip + rustos_llm_x30]
+    vmovdqu ymm12, ymmword ptr [r8 + 32 * \k]
+    vpand ymm15, ymm12, ymmword ptr [rip + rustos_llm_nib]
+    vpsrlw ymm12, ymm12, 4
+    vpand ymm12, ymm12, ymmword ptr [rip + rustos_llm_nib]
+    vpor ymm13, ymm13, ymm15
+    vpor ymm14, ymm14, ymm12
+  .if \k == 0
+    vpunpcklwd ymm0, ymm13, ymm14
+    vpunpckhwd ymm1, ymm13, ymm14
+  .elseif \k == 1
+    vpunpcklwd ymm2, ymm13, ymm14
+    vpunpckhwd ymm3, ymm13, ymm14
+  .elseif \k == 2
+    vpunpcklwd ymm4, ymm13, ymm14
+    vpunpckhwd ymm5, ymm13, ymm14
+  .else
+    vpunpcklwd ymm6, ymm13, ymm14
+    vpunpckhwd ymm7, ymm13, ymm14
+  .endif
+.endr
+    # The 16 scales, those of blocks 0 2 4 6, then of 1 3 5 7.
+    vmovdqu xmm8, xmmword ptr [r13]
+    vpshufb xmm8, xmm8, xmmword ptr [rip + rustos_llm_halves]
+    vpmovsxbw ymm8, xmm8
+    vbroadcastss ymm9, dword ptr [rdx]
+    LLM_FIRST
+4:
+    # One vector: 8 sums in the order 0 2 4 6 1 3 5 7, each at most
+    # 4 * 63 * 127 per word before the scales.
+    mov r15, rbx
+    shl r15, 5
+    add r15, [rsi]
+    LLM_PAIR6 10, 0, 1, 0x00, 0
+    LLM_PAIR6 11, 2, 3, 0x55, 64
+    vphaddd ymm10, ymm10, ymm11
+    LLM_PAIR6 11, 4, 5, 0xAA, 128
+    LLM_PAIR6 12, 6, 7, 0xFF, 192
+    vphaddd ymm11, ymm11, ymm12
+    vphaddd ymm10, ymm10, ymm11
+    mov r14, [rsi + 16]
+    vpmaddwd ymm11, ymm8, ymmword ptr [r14 + rbx * 4]
+    vpslld ymm11, ymm11, 5
+    vpsubd ymm10, ymm10, ymm11
+    vcvtdq2ps ymm10, ymm10
+    vmulps ymm10, ymm10, ymm9
+    mov r14, [rsi + 8]
+    vmovaps ymm11, ymmword ptr [rax]
+    vfmadd231ps ymm11, ymm10, ymmword ptr [r14 + rbx * 4]
+    vmovaps ymmword ptr [rax], ymm11
+    LLM_NEXT 4b
     add r8, 128
     add r9, 64
     add r13, 16
     add rdx, 4
-    add rax, 256
     add rbx, 8
-    jmp 3b
-8:
-    vextractf128 xmm1, ymm0, 1
-    vaddps xmm0, xmm0, xmm1
-    vhaddps xmm0, xmm0, xmm0
-    vhaddps xmm0, xmm0, xmm0
-    vmovss dword ptr [r10], xmm0
-    add r10, 4
-    dec rcx
+    cmp rbx, r11
+    jb 3b
+    LLM_FIRST
+5:
+    LLM_ROW_SUM
+    mov r14, [rsi + 24]
+    vmovss dword ptr [r14 + r10 * 4], xmm0
+    LLM_NEXT 5b
+    inc r10
+    cmp r10, rcx
+    jb 2b
+    LLM_LEAVE
+
+# rcx: values in pairs of blocks, as rustos_llm_pair gives them, rdx: blocks (a
+# multiple of 8), r8: out, the same interleaved as rustos_llm_matvec6 has its
+# weights, r9: out, the sum of each 16 values (i16), in the order of its scales.
+.globl rustos_llm_interleave
+rustos_llm_interleave:
+2:
+    sub rdx, 8
+    jb 5f
+.irp k, 0, 1, 2, 3
+    vmovdqu ymm1, ymmword ptr [rcx + 64 * \k]
+    vmovdqu ymm2, ymmword ptr [rcx + 64 * \k + 32]
+    vpunpcklwd ymm3, ymm1, ymm2
+    vpunpckhwd ymm4, ymm1, ymm2
+    vmovdqu ymmword ptr [r8 + 64 * \k], ymm3
+    vmovdqu ymmword ptr [r8 + 64 * \k + 32], ymm4
+    vmovdqu ymm3, ymmword ptr [rip + rustos_llm_ones8]
+    vpmaddubsw ymm1, ymm3, ymm1
+    vpmaddubsw ymm2, ymm3, ymm2
+    vpmaddwd ymm1, ymm1, ymmword ptr [rip + rustos_llm_ones16]
+    vpmaddwd ymm2, ymm2, ymmword ptr [rip + rustos_llm_ones16]
+    vphaddd ymm1, ymm1, ymm2
+  .if \k == 0
+    vmovdqa ymm0, ymm1
+  .elseif \k == 1
+    vphaddd ymm0, ymm0, ymm1
+  .elseif \k == 2
+    vmovdqa ymm5, ymm1
+  .else
+    vphaddd ymm5, ymm5, ymm1
+  .endif
+.endr
+    vpackssdw ymm0, ymm0, ymm5
+    vmovdqu ymmword ptr [r9], ymm0
+    add rcx, 256
+    add r8, 256
+    add r9, 32
     jmp 2b
-9:
+5:
     vzeroupper
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rdi
-    pop rsi
-    pop rbx
     ret
 
-# As LLM_PAIR, for 2-bit values: 16 bytes per pair, byte j holding value j of
-# A, of B, value 16 + j of A, of B, two bits each from the lowest.
-.macro LLM_PAIR2 to, k
-    vbroadcasti128 ymm5, xmmword ptr [r8 + 16 * \k]
-    vpsrlw ymm1, ymm5, 2
-    vpblendd ymm1, ymm5, ymm1, 0xF0
-    vpsrlw ymm2, ymm5, 4
-    vpsrlw ymm5, ymm5, 6
-    vpblendd ymm2, ymm2, ymm5, 0xF0
-    vpand ymm1, ymm1, ymmword ptr [rip + rustos_llm_three]
-    vpand ymm2, ymm2, ymmword ptr [rip + rustos_llm_three]
-    vpmaddubsw ymm1, ymm1, ymmword ptr [rax + 64 * \k]
-    vpmaddubsw ymm2, ymm2, ymmword ptr [rax + 64 * \k + 32]
-    vpaddw ymm\to, ymm1, ymm2
-    vpmaddwd ymm\to, ymm\to, ymmword ptr [rip + rustos_llm_ones16]
-.endm
-
-# rcx: pointer to MatVec4. Blocks per row: a multiple of 4. \pair reads a pair
+# rcx: pointer to MatVec4. Blocks per row: a multiple of 4. \unpack reads a pair
 # of blocks, whose values take \eight bytes per 8 blocks and \four per 4.
-.macro LLM_MATVEC pair, eight, four
-    push rbx
-    push rsi
-    push rdi
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rdi, rcx
+.macro LLM_MATVEC unpack, eight, four
+    LLM_ENTER
     mov r8, [rdi]
     mov r9, [rdi + 8]
     mov rdx, [rdi + 16]
     mov r14, [rdi + 24]
-    mov r12, [rdi + 40]
-    mov r13, [rdi + 48]
-    mov r10, [rdi + 56]
-    mov r11, [rdi + 64]
-    mov rcx, [rdi + 72]
-    mov rsi, [rdi + 96]
-    mov r15, r11
-    and r15, -8
+    mov r11, [rdi + 48]
+    mov rcx, [rdi + 56]
+    mov r13, [rdi + 80]
+    xor r10d, r10d
 2:
-    test rcx, rcx
-    jz 9f
-    vxorps xmm0, xmm0, xmm0
-    xor ebx, ebx
-    mov rax, [rdi + 32]
+    LLM_ROW_START
 3:
-    # Eight blocks at a time, their sums in the order 0 2 4 6 1 3 5 7.
-    cmp rbx, r15
-    jae 5f
-    \pair 3, 0
-    \pair 4, 1
-    vphaddd ymm3, ymm3, ymm4
-    \pair 4, 2
-    \pair 2, 3
-    vphaddd ymm4, ymm4, ymm2
-    vphaddd ymm3, ymm3, ymm4
-    vmovdqu ymm4, ymmword ptr [r13 + rbx * 4]
+    lea r15, [rbx + 8]
+    cmp r15, r11
+    ja 5f
+    \unpack 0, 1, 0
+    \unpack 2, 3, 1
+    \unpack 4, 5, 2
+    \unpack 6, 7, 3
     test r14, r14
     jnz 4f
-    # factor * (sum * times[0] - sum of x * times[1])
-    vpbroadcastd ymm5, dword ptr [rdi + 80]
-    vpmulld ymm3, ymm3, ymm5
-    vpbroadcastd ymm5, dword ptr [rdi + 84]
-    vpmulld ymm4, ymm4, ymm5
-    vpsubd ymm3, ymm3, ymm4
-    vcvtdq2ps ymm3, ymm3
     # Without offsets, the factors are half floats.
-    vcvtph2ps ymm4, xmmword ptr [rdx + rbx * 2]
-    vmulps ymm3, ymm3, ymm4
+    vcvtph2ps ymm8, xmmword ptr [rdx + rbx * 2]
     jmp 6f
 4:
-    # factor * sum - offset * sum of x, from Q4_K's levels and mins (bytes, in
-    # slot order) times the factors d and dmin these 8 blocks share at rsi.
-    vcvtdq2ps ymm3, ymm3
-    vpmovzxbd ymm1, qword ptr [rdx + rbx]
-    vcvtdq2ps ymm1, ymm1
-    vbroadcastss ymm2, dword ptr [rsi]
-    vmulps ymm1, ymm1, ymm2
-    vmulps ymm3, ymm3, ymm1
-    vcvtdq2ps ymm4, ymm4
-    vpmovzxbd ymm1, qword ptr [r14 + rbx]
-    vcvtdq2ps ymm1, ymm1
-    vbroadcastss ymm2, dword ptr [rsi + 4]
-    vmulps ymm1, ymm1, ymm2
-    vmulps ymm4, ymm4, ymm1
-    vsubps ymm3, ymm3, ymm4
-    add rsi, 8
+    # Q4_K's levels and mins (bytes, in slot order) times the factors d and dmin
+    # these 8 blocks share at r13.
+    vpmovzxbd ymm8, qword ptr [rdx + rbx]
+    vcvtdq2ps ymm8, ymm8
+    vbroadcastss ymm9, dword ptr [r13]
+    vmulps ymm8, ymm8, ymm9
+    vpmovzxbd ymm9, qword ptr [r14 + rbx]
+    vcvtdq2ps ymm9, ymm9
+    vbroadcastss ymm10, dword ptr [r13 + 4]
+    vmulps ymm9, ymm9, ymm10
+    add r13, 8
 6:
-    vfmadd231ps ymm0, ymm3, ymmword ptr [r12 + rbx * 4]
+    LLM_FIRST
+7:
+    # One vector: 8 sums in the order 0 2 4 6 1 3 5 7.
+    mov r15, rbx
+    shl r15, 5
+    add r15, [rsi]
+    LLM_PAIR 10, 0, 1, 0
+    LLM_PAIR 11, 2, 3, 1
+    vphaddd ymm10, ymm10, ymm11
+    LLM_PAIR 11, 4, 5, 2
+    LLM_PAIR 12, 6, 7, 3
+    vphaddd ymm11, ymm11, ymm12
+    vphaddd ymm10, ymm10, ymm11
+    mov r15, [rsi + 16]
+    vmovdqu ymm11, ymmword ptr [r15 + rbx * 4]
+    test r14, r14
+    jnz 8f
+    # factor * (sum * times[0] - sum of x * times[1])
+    vpbroadcastd ymm12, dword ptr [rdi + 64]
+    vpmulld ymm10, ymm10, ymm12
+    vpbroadcastd ymm12, dword ptr [rdi + 68]
+    vpmulld ymm11, ymm11, ymm12
+    vpsubd ymm10, ymm10, ymm11
+    vcvtdq2ps ymm10, ymm10
+    vmulps ymm10, ymm10, ymm8
+    jmp 9f
+8:
+    # factor * sum - offset * sum of x
+    vcvtdq2ps ymm10, ymm10
+    vmulps ymm10, ymm10, ymm8
+    vcvtdq2ps ymm11, ymm11
+    vmulps ymm11, ymm11, ymm9
+    vsubps ymm10, ymm10, ymm11
+9:
+    mov r15, [rsi + 8]
+    vmovaps ymm11, ymmword ptr [rax]
+    vfmadd231ps ymm11, ymm10, ymmword ptr [r15 + rbx * 4]
+    vmovaps ymmword ptr [rax], ymm11
+    LLM_NEXT 7b
     add r8, \eight
-    add rax, 256
     add rbx, 8
     jmp 3b
 5:
-    # Four blocks left, their sums in the order 0 2 1 3.
+    # Four blocks left, their sums in the order 0 2 1 3. Not in Q4_K, which has
+    # whole groups of 8 blocks: the caller checked.
     cmp rbx, r11
-    jae 8f
-    \pair 3, 0
-    \pair 4, 1
-    vphaddd ymm3, ymm3, ymm4
-    vphaddd ymm3, ymm3, ymm3
-    vpermq ymm3, ymm3, 0x08
-    vmovdqu xmm4, xmmword ptr [r13 + rbx * 4]
-    test r14, r14
-    jnz 7f
-    vpbroadcastd xmm5, dword ptr [rdi + 80]
-    vpmulld xmm3, xmm3, xmm5
-    vpbroadcastd xmm5, dword ptr [rdi + 84]
-    vpmulld xmm4, xmm4, xmm5
-    vpsubd xmm3, xmm3, xmm4
-    vcvtdq2ps xmm3, xmm3
-    vcvtph2ps xmm4, qword ptr [rdx + rbx * 2]
-    vmulps xmm3, xmm3, xmm4
-    jmp 10f
-7:
-    # Q4_K has whole groups of 8 blocks, which the caller checked.
-    ud2
-10:
-    # The upper half of ymm3 is 0 here.
-    vmulps xmm3, xmm3, xmmword ptr [r12 + rbx * 4]
-    vaddps ymm0, ymm0, ymm3
+    jae 12f
+    \unpack 0, 1, 0
+    \unpack 2, 3, 1
+    vcvtph2ps xmm8, qword ptr [rdx + rbx * 2]
+    LLM_FIRST
+11:
+    mov r15, rbx
+    shl r15, 5
+    add r15, [rsi]
+    LLM_PAIR 10, 0, 1, 0
+    LLM_PAIR 11, 2, 3, 1
+    vphaddd ymm10, ymm10, ymm11
+    vphaddd ymm10, ymm10, ymm10
+    vpermq ymm10, ymm10, 0x08
+    mov r15, [rsi + 16]
+    vmovdqu xmm11, xmmword ptr [r15 + rbx * 4]
+    vpbroadcastd xmm12, dword ptr [rdi + 64]
+    vpmulld xmm10, xmm10, xmm12
+    vpbroadcastd xmm12, dword ptr [rdi + 68]
+    vpmulld xmm11, xmm11, xmm12
+    vpsubd xmm10, xmm10, xmm11
+    vcvtdq2ps xmm10, xmm10
+    vmulps xmm10, xmm10, xmm8
+    mov r15, [rsi + 8]
+    # The upper half of ymm10 is 0 here.
+    vmulps xmm10, xmm10, xmmword ptr [r15 + rbx * 4]
+    vaddps ymm10, ymm10, ymmword ptr [rax]
+    vmovaps ymmword ptr [rax], ymm10
+    LLM_NEXT 11b
     add r8, \four
-8:
-    vextractf128 xmm1, ymm0, 1
-    vaddps xmm0, xmm0, xmm1
-    vhaddps xmm0, xmm0, xmm0
-    vhaddps xmm0, xmm0, xmm0
-    cmp qword ptr [rdi + 88], 0
-    je 13f
-    vaddss xmm0, xmm0, dword ptr [r10]
+12:
+    LLM_FIRST
 13:
-    vmovss dword ptr [r10], xmm0
-    add r10, 4
+    LLM_ROW_SUM
+    mov r15, [rsi + 24]
+    cmp qword ptr [rdi + 72], 0
+    je 14f
+    vaddss xmm0, xmm0, dword ptr [r15 + r10 * 4]
+14:
+    vmovss dword ptr [r15 + r10 * 4], xmm0
+    LLM_NEXT 13b
     test r14, r14
-    jz 14f
+    jz 15f
     add rdx, r11
     add r14, r11
-    jmp 11f
-14:
+    jmp 16f
+15:
     lea rdx, [rdx + r11 * 2]
-11:
+16:
     test r9, r9
-    jz 12f
+    jz 17f
     lea r9, [r9 + r11 * 4]
-12:
-    dec rcx
-    jmp 2b
-9:
-    vzeroupper
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rdi
-    pop rsi
-    pop rbx
-    ret
+17:
+    inc r10
+    cmp r10, rcx
+    jb 2b
+    LLM_LEAVE
 .endm
 
 .globl rustos_llm_matvec4
 rustos_llm_matvec4:
-    LLM_MATVEC LLM_PAIR, 128, 64
+    LLM_MATVEC LLM_UNPACK4, 128, 64
 
-# The same for 2-bit values, laid out as LLM_PAIR2 reads them.
+# The same for 2-bit values, laid out as LLM_UNPACK2 reads them.
 .globl rustos_llm_matvec2
 rustos_llm_matvec2:
-    LLM_MATVEC LLM_PAIR2, 64, 32
+    LLM_MATVEC LLM_UNPACK2, 64, 32
 
 # rcx: 8-bit values, rdx: blocks (even), r8: out in pairs of blocks A, B: values
 # 0-15 of A, of B, then 16-31 of A, of B. r9: out, the sum of each block (i32).
@@ -805,6 +910,21 @@ struct MatVec {
     rows: usize,
 }
 
+/// Most vectors that the products with packed weights take at once.
+const VECTORS: usize = 8;
+
+/// One of the vectors, from a `Quantized`, and where its results go. `S`: the type
+/// of its sums, `sums` or `halves`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vector<S> {
+    x: *const i8,
+    scales: *const f32,
+    sums: *const S,
+    out: *mut f32,
+}
+
+/// Arguments of `rustos_llm_matvec4` and `rustos_llm_matvec2`, for `Packed` weights.
 #[repr(C)]
 struct MatVec4 {
     nibbles: *const u8,
@@ -814,11 +934,11 @@ struct MatVec4 {
     factors: *const u8,
     /// Q4_K's mins (bytes), or null if the weights are factor * (q * times[0] - times[1]).
     offsets: *const u8,
-    x: *const i8,
-    x_scales: *const f32,
-    x_sums: *const i32,
-    out: *mut f32,
+    vectors: *const Vector<i32>,
+    /// 1 to `VECTORS`.
+    count: usize,
     blocks: usize,
+    /// Not 0.
     rows: usize,
     times: [i32; 2],
     /// Nonzero: add to `out` instead of writing it.
@@ -834,10 +954,11 @@ struct MatVec6 {
     high: *const u8,
     scales: *const i8,
     factors: *const f32,
-    x: *const i8,
-    x_scales: *const f32,
-    out: *mut f32,
+    vectors: *const Vector<i16>,
+    /// 1 to `VECTORS`.
+    count: usize,
     blocks: usize,
+    /// Not 0.
     rows: usize,
 }
 
@@ -866,6 +987,7 @@ extern "win64" {
     fn rustos_llm_matvec2(args: *const MatVec4);
     fn rustos_llm_matvec6(args: *const MatVec6);
     fn rustos_llm_pair(data: *const i8, blocks: usize, paired: *mut i8, sums: *mut i32);
+    fn rustos_llm_interleave(paired: *const i8, blocks: usize, out: *mut i8, sums: *mut i16);
     fn rustos_llm_shifted_exp(x: *mut f32, n: usize, shift_factor: *const f32, sum: *mut f32);
     fn rustos_llm_silu(x: *mut f32, n: usize);
     fn rustos_llm_rotate(a: *mut f32, b: *mut f32, cos_sin: *const f32, n: usize);
@@ -883,6 +1005,10 @@ pub struct Quantized {
     paired: Vec<i8>,
     ordered: Vec<f32>,
     sums: Vec<i32>,
+    /// For `Six` weights, if the blocks are a multiple of 8: `paired` and the sums of
+    /// 16 values as `rustos_llm_interleave` gives them.
+    interleaved: Vec<i8>,
+    halves: Vec<i16>,
 }
 
 impl Quantized {
@@ -896,6 +1022,8 @@ impl Quantized {
             paired: vec![0; len],
             ordered: vec![0.0; blocks],
             sums: vec![0; blocks],
+            interleaved: vec![0; len],
+            halves: vec![0; blocks * 2],
         }
     }
 
@@ -926,6 +1054,10 @@ impl Quantized {
         if fast {
             // SAFETY: `paired` has room for all values, `sums` for all blocks, and `blocks` is even.
             unsafe { rustos_llm_pair(self.data.as_ptr(), blocks, self.paired.as_mut_ptr(), self.sums.as_mut_ptr()) };
+            if blocks % 8 == 0 {
+                // SAFETY: `interleaved` has room for all values, `halves` for two sums a block.
+                unsafe { rustos_llm_interleave(self.paired.as_ptr(), blocks, self.interleaved.as_mut_ptr(), self.halves.as_mut_ptr()) };
+            }
         } else {
             for b in 0..blocks {
                 let (x, at) = (&self.data[b * BLOCK..][..BLOCK], b / 2 * 64 + b % 2 * 16);
@@ -952,19 +1084,18 @@ pub fn slot(b: usize, blocks: usize) -> usize {
     start + if start + 8 <= blocks { [0, 4, 1, 5, 2, 6, 3, 7][b % 8] } else { [0, 2, 1, 3][b % 8] }
 }
 
-/// Adds to `rows` every row whose value is among the `count` largest, and any
-/// that tie with the last of them. Integer steps only, since the kernel has no
-/// hardware floating point: a radix search on the bits of the floats, flipped so
-/// that larger floats are larger integers.
-pub fn largest(values: &[f32], count: usize, rows: &mut Vec<u32>) {
-    fn key(v: f32) -> u32 {
-        let b = v.to_bits();
-        if b >> 31 == 1 { !b } else { b | 1 << 31 }
-    }
+/// Larger floats have larger keys. Integers, since the kernel has no hardware floating point.
+fn key(v: f32) -> u32 {
+    let b = v.to_bits();
+    if b >> 31 == 1 { !b } else { b | 1 << 31 }
+}
+
+/// The key of the `count`-th largest value (of the smallest, if there are fewer): a
+/// radix search, 11, 11, then 10 bits at a time. Does not allocate.
+pub fn least_key(values: &[f32], count: usize) -> u32 {
     if count == 0 || values.is_empty() {
-        return;
+        return u32::MAX;
     }
-    // Find the key of the `count`-th largest, 11, 11, then 10 bits at a time.
     let (mut prefix, mut need) = (0u32, count.min(values.len()));
     for (shift, width) in [(21, 11), (10, 11), (0, 10)] {
         let mut bins = [0u32; 1 << 11];
@@ -982,7 +1113,13 @@ pub fn largest(values: &[f32], count: usize, rows: &mut Vec<u32>) {
         }
         prefix = prefix << width | b as u32;
     }
-    rows.extend(values.iter().enumerate().filter(|(_, v)| key(**v) >= prefix).map(|(i, _)| i as u32));
+    prefix
+}
+
+/// Adds to `rows` every row whose value has at least this key: with one from
+/// `least_key`, the `count` largest and any that tie with the last of them.
+pub fn from_key(values: &[f32], least: u32, rows: &mut Vec<u32>) {
+    rows.extend(values.iter().enumerate().filter(|(_, v)| key(**v) >= least).map(|(i, _)| i as u32));
 }
 
 /// Puts a group of 8 or 4 values, in block order, in `slot` order.
@@ -1010,7 +1147,7 @@ pub struct Packed {
     /// Low halves of 8-bit weights, laid out like `nibbles`, or empty.
     pub low: Vec<u8>,
     /// With `low`: the top 2 bits of each weight, for a first guess from a quarter
-    /// of the bytes, laid out as `LLM_PAIR2` reads them. Empty until `add_quarters`.
+    /// of the bytes, laid out as `LLM_UNPACK2` reads them. Empty until `add_quarters`.
     pub quarters: Vec<u8>,
     /// Per block, in `slot` order, if there are no offsets (Q4_K has them): the
     /// factor as a half float, as the file keeps it, 2 bytes instead of 4.
@@ -1257,7 +1394,8 @@ impl Matrix {
         for_pieces(&mut list, SHARE.div_ceil(self.cols), |first, piece| {
             for &r in &rows[first..first + piece.len()] {
                 for (nibbles, times, add) in [(&p.nibbles, p.times, false), (&p.low, [1, 0], true)] {
-                    let args = self.args(p, nibbles, times, add, x, r as usize, 1, shared.at(r as usize));
+                    let vectors = self.vectors(core::slice::from_ref(x), |_| shared.at(r as usize));
+                    let args = self.args(p, nibbles, times, add, &vectors[..1], r as usize, 1);
                     // SAFETY: `args` checked the sizes, and `out[r]` is the one value
                     // written; rows are listed once each, so pieces never share one.
                     unsafe { rustos_llm_matvec4(&args) };
@@ -1266,11 +1404,20 @@ impl Matrix {
         });
     }
 
-    /// The assembly's arguments for `rows` rows from `row` on, writing at `out`.
+    /// Up to `VECTORS` vectors for the assembly, results for the j-th from `out(j)` on.
+    fn vectors(&self, xs: &[Quantized], out: impl Fn(usize) -> *mut f32) -> [Vector<i32>; VECTORS] {
+        assert!((1..=VECTORS).contains(&xs.len()) && xs.iter().all(|x| x.len == self.cols));
+        core::array::from_fn(|j| {
+            let x = &xs[j.min(xs.len() - 1)];
+            Vector { x: x.paired.as_ptr(), scales: x.ordered.as_ptr(), sums: x.sums.as_ptr(), out: out(j) }
+        })
+    }
+
+    /// The assembly's arguments for `rows` rows from `row` on.
     #[allow(clippy::too_many_arguments)]
-    fn args(&self, p: &Packed, nibbles: &[u8], times: [i32; 2], add: bool, x: &Quantized, row: usize, rows: usize, out: *mut f32) -> MatVec4 {
+    fn args(&self, p: &Packed, nibbles: &[u8], times: [i32; 2], add: bool, vectors: &[Vector<i32>], row: usize, rows: usize) -> MatVec4 {
         let (blocks, cols) = (self.cols / BLOCK, self.cols);
-        assert!(blocks % 4 == 0 && row + rows <= self.rows && x.len == cols);
+        assert!(blocks % 4 == 0 && rows > 0 && row + rows <= self.rows);
         // 4-bit values, or 2-bit ones for `quarters`.
         let per_row = nibbles.len() / self.rows;
         assert!(per_row * self.rows == nibbles.len() && (per_row == cols / 2 || per_row == cols / 4));
@@ -1295,10 +1442,8 @@ impl Matrix {
                 true => p.levels[at..].as_ptr(),
             },
             offsets: if p.has_offsets() { p.mins[at..].as_ptr() } else { core::ptr::null() },
-            x: x.paired.as_ptr(),
-            x_scales: x.ordered.as_ptr(),
-            x_sums: x.sums.as_ptr(),
-            out,
+            vectors: vectors.as_ptr(),
+            count: vectors.len(),
             blocks,
             rows,
             times,
@@ -1318,8 +1463,9 @@ impl Matrix {
         let two_bit = nibbles.len() == self.rows * self.cols / 4;
         let row_bytes = nibbles.len() / self.rows;
         for_pieces(&mut list, SHARE.div_ceil(row_bytes), |first, piece| {
-            for (j, x) in xs.iter().enumerate() {
-                let args = self.args(p, nibbles, times, add, x, range.start + first, piece.len(), out.at(j * count + first));
+            for (c, xs) in xs.chunks(VECTORS).enumerate() {
+                let vectors = self.vectors(xs, |j| out.at((c * VECTORS + j) * count + first));
+                let args = self.args(p, nibbles, times, add, &vectors[..xs.len()], range.start + first, piece.len());
                 // SAFETY: `args` checked the sizes, and pieces never share rows.
                 unsafe {
                     match two_bit {
@@ -1353,7 +1499,7 @@ impl Matrix {
 
     fn apply_six(&self, six: &Six, xs: &[Quantized], out: &mut [f32]) {
         let (blocks, cols) = (self.cols / BLOCK, self.cols);
-        assert!(blocks % 8 == 0 && out.len() == self.rows * xs.len() && xs.iter().all(|x| x.len == cols));
+        assert!(blocks > 0 && blocks % 8 == 0 && out.len() == self.rows * xs.len() && xs.iter().all(|x| x.len == cols));
         let n = self.rows * cols;
         assert!(six.nibbles.len() == n / 2 && six.high.len() == n / 4 && six.scales.len() == n / 16 && six.factors.len() == n / 256);
         if !avx2() {
@@ -1364,15 +1510,19 @@ impl Matrix {
         // About 0.83 bytes per weight.
         for_pieces(&mut list, SHARE.div_ceil(cols * 5 / 6), |first, piece| {
             let at = first * cols;
-            for (j, x) in xs.iter().enumerate() {
+            for (c, xs) in xs.chunks(VECTORS).enumerate() {
+                let vectors: [Vector<i16>; VECTORS] = core::array::from_fn(|j| {
+                    let x = &xs[j.min(xs.len() - 1)];
+                    let out = out.at((c * VECTORS + j) * self.rows + first);
+                    Vector { x: x.interleaved.as_ptr(), scales: x.ordered.as_ptr(), sums: x.halves.as_ptr(), out }
+                });
                 let args = MatVec6 {
                     nibbles: six.nibbles[at / 2..].as_ptr(),
                     high: six.high[at / 4..].as_ptr(),
                     scales: six.scales[at / 16..].as_ptr(),
                     factors: six.factors[at / 256..].as_ptr(),
-                    x: x.paired.as_ptr(),
-                    x_scales: x.ordered.as_ptr(),
-                    out: out.at(j * self.rows + first),
+                    vectors: vectors.as_ptr(),
+                    count: xs.len(),
                     blocks,
                     rows: piece.len(),
                 };
@@ -1656,6 +1806,20 @@ mod tests {
             m.apply_many(core::slice::from_ref(&x), &mut fast);
             m.six_plain(m.six.as_ref().unwrap(), &x, &mut slow);
             close(&fast, &slow, 1e-4);
+            // Several at once give the same bits as one at a time.
+            let xs: Vec<Quantized> = (0..11)
+                .map(|i| {
+                    let mut x = Quantized::new(cols);
+                    x.set(&random(cols, 3.0, 80 + i));
+                    x
+                })
+                .collect();
+            let (mut all, mut one) = (vec![0.0; rows * xs.len()], vec![0.0; rows]);
+            m.apply_many(&xs, &mut all);
+            for (x, got) in xs.iter().zip(all.chunks_exact(rows)) {
+                m.apply_many(core::slice::from_ref(x), &mut one);
+                assert_eq!(one, got);
+            }
             // Against the weights one by one.
             let mut w = vec![0.0; cols];
             for (r, got) in fast.iter().enumerate() {
@@ -1699,6 +1863,20 @@ mod tests {
                 m.apply_many(core::slice::from_ref(&fast), &mut a);
                 m.packed_plain(m.packed.as_ref().unwrap(), &fast, &mut b);
                 close(&a, &b, 1e-4);
+                // Several at once give the same bits as one at a time.
+                let xs: Vec<Quantized> = (0..11)
+                    .map(|i| {
+                        let mut x = Quantized::new(cols);
+                        x.set(&random(cols, 3.0, 80 + i));
+                        x
+                    })
+                    .collect();
+                let (mut all, mut one) = (vec![0.0; rows * xs.len()], vec![0.0; rows]);
+                m.apply_many(&xs, &mut all);
+                for (x, got) in xs.iter().zip(all.chunks_exact(rows)) {
+                    m.apply_many(core::slice::from_ref(x), &mut one);
+                    assert_eq!(one, got);
+                }
                 // Guesses from the high halves, then from the top 2 bits, stay within
                 // their bound (half the range the dropped bits cover), and chosen rows are exact.
                 for (quarters, error) in [(false, 7.5), (true, 31.5)].into_iter().filter(|_| low) {
@@ -1757,7 +1935,7 @@ mod tests {
             // Coarse values, so ties happen, and negative ones too.
             let values: Vec<f32> = (0..len).map(|_| (rng.uniform() * 40.0).round() / 4.0).collect();
             let mut rows = Vec::new();
-            largest(&values, count, &mut rows);
+            from_key(&values, least_key(&values, count), &mut rows);
             let mut sorted = values.clone();
             sorted.sort_by(|a, b| b.total_cmp(a));
             let least = sorted[count.min(len) - 1];
@@ -1799,6 +1977,17 @@ mod tests {
             let mut out = [0.0];
             m.apply(&q, &mut out);
             assert!((out[0] - w as f32 * x * n as f32).abs() < 0.05, "{}", out[0]);
+        }
+        // Q6_K: q = 63 or 0, scales 127 or -128.
+        for (byte, q, scale, x) in [(255u8, 31.0, 127i8, 1.0f32), (255, 31.0, -128, -1.0), (0, -32.0, -128, 1.0), (0, -32.0, 127, -1.0)] {
+            let n = 8 * BLOCK;
+            let six = Six { nibbles: vec![byte; n / 2], high: vec![byte; n / 4], scales: vec![scale; n / 16], factors: vec![1.0] };
+            let m = Matrix { rows: 1, cols: n, data: Vec::new(), scales: Vec::new(), packed: None, six: Some(six) };
+            let mut v = Quantized::new(n);
+            v.set(&vec![x; n]);
+            let (mut out, want) = ([0.0], q * scale as f32 * x * n as f32);
+            m.apply_many(core::slice::from_ref(&v), &mut out);
+            assert!((out[0] / want - 1.0).abs() < 1e-5, "{} {want}", out[0]);
         }
     }
 

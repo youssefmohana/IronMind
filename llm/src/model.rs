@@ -3,7 +3,7 @@
 use crate::gguf::{unpack_name, Header, Source, Stream};
 use crate::ops::{self, Matrix, Quantized, BLOCK};
 use crate::Error;
-use ai::simd::axpy;
+use ai::{parallel::for_pieces, simd::axpy};
 use alloc::{vec, vec::Vec};
 
 struct Layer {
@@ -71,6 +71,8 @@ pub struct Model {
     layers: Vec<Layer>,
     /// Longest conversation in tokens.
     pub context: usize,
+    /// The same for a single conversation.
+    whole_context: usize,
     /// Rows of the vocabulary scored exactly per token, chosen by a first guess
     /// from half the bytes (see `Matrix::guess_many`); the others score -inf.
     /// 0 scores every row exactly.
@@ -91,6 +93,9 @@ pub struct Model {
 // bound per row keeps nearly every row, so it proves nothing. If answers ever
 // differ from SHORTLIST=0, raise it.
 pub const SHORTLIST: usize = 2048;
+
+/// Tokens each of several conversations has room for, if the model has that many.
+const LEAST_CONTEXT: usize = 2048;
 
 /// Tokens worked on in one pass over the weights.
 pub const BATCH: usize = 8;
@@ -201,6 +206,7 @@ impl Model {
             norm: norm.ok_or(missing)?,
             layers,
             context,
+            whole_context: context,
             shortlist: SHORTLIST,
             keys: zeros(cache),
             values: zeros(cache),
@@ -213,7 +219,7 @@ impl Model {
                 mixed: zeros(BATCH * width),
                 gate: zeros(BATCH * hidden),
                 up: zeros(BATCH * hidden),
-                scores: zeros(context),
+                scores: zeros(BATCH * context),
                 cos_sin: zeros(BATCH * head),
                 small: (0..BATCH).map(|_| Quantized::new(hidden.max(width))).collect(),
                 logits: zeros(BATCH * vocabulary),
@@ -241,12 +247,34 @@ impl Model {
         self.keys.len() / self.per_talk()
     }
 
-    /// Room for `n` conversations. Their memory starts empty.
+    /// Room for `n` conversations. Their memory starts empty. They share the memory of
+    /// the one the model was loaded for; more is only taken if that leaves each of them
+    /// fewer than `LEAST_CONTEXT` tokens.
     pub fn set_talks(&mut self, n: usize) {
-        let len = n.max(1) * self.per_talk();
+        let n = n.max(1);
+        self.context = (self.whole_context / n).max(LEAST_CONTEXT.min(self.whole_context));
+        let len = n * self.per_talk();
         for list in [&mut self.keys, &mut self.values] {
             list.clear();
+            list.reserve_exact(len);
             list.resize(len, 0.0);
+        }
+    }
+
+    /// Values kept for all conversations.
+    #[cfg(test)]
+    pub fn memory(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Give conversation `to` the first `n` positions of `from`.
+    pub fn copy_talk(&mut self, from: usize, to: usize, n: usize) {
+        let (per_talk, part) = (self.per_talk(), self.context * self.head);
+        for list in [&mut self.keys, &mut self.values] {
+            for at in (0..per_talk).step_by(part) {
+                let start = from * per_talk + at;
+                list.copy_within(start..start + n * self.head, to * per_talk + at);
+            }
         }
     }
 
@@ -311,17 +339,21 @@ impl Model {
                 }
             }
             w.mixed[..n * width].fill(0.0);
-            for (j, &(t, p)) in places.iter().enumerate() {
+            // One core per token. A single one is not worth sharing.
+            let mut each: Vec<_> = w.scores.chunks_exact_mut(self.context).zip(w.mixed.chunks_exact_mut(width)).take(n).collect();
+            let (all_q, keys, values) = (&w.q, &self.keys, &self.values);
+            for_pieces(&mut each, 1, |j, piece| {
+                let ((scores, mixed), (t, p)) = (&mut piece[0], places[j]);
                 // Each token sees itself and the tokens before it.
-                let scores = &mut w.scores[..=p];
-                let (q, mixed) = (&w.q[j * width..][..width], &mut w.mixed[j * width..][..width]);
+                let scores = &mut scores[..=p];
+                let q = &all_q[j * width..][..width];
                 for (i, (q, out)) in q.chunks_exact(head).zip(mixed.chunks_exact_mut(head)).enumerate() {
                     let (g, seen) = (i / per_group, scores.len() * head);
-                    ops::dots(q, &self.keys[at(t, g, 0)..][..seen], scores);
+                    ops::dots(q, &keys[at(t, g, 0)..][..seen], scores);
                     ops::softmax(scores, shrink);
-                    ops::mix(scores, &self.values[at(t, g, 0)..][..seen], out);
+                    ops::mix(scores, &values[at(t, g, 0)..][..seen], out);
                 }
-            }
+            });
             let mixed = core::mem::take(&mut w.mixed);
             small(w, &mixed[..n * width], width);
             w.mixed = mixed;
@@ -362,9 +394,14 @@ impl Model {
                 out.apply_many(&w.small[..want], logits);
             } else {
                 out.guess_many(&w.small[..want], logits);
-                for (x, logits) in w.small[..want].iter().zip(logits.chunks_exact_mut(out.rows)) {
+                let mut least = [0; BATCH];
+                let guesses = &*logits;
+                for_pieces(&mut least[..want], 1, |j, least| {
+                    least[0] = ops::least_key(&guesses[j * out.rows..][..out.rows], self.shortlist);
+                });
+                for ((x, logits), least) in w.small[..want].iter().zip(logits.chunks_exact_mut(out.rows)).zip(least) {
                     w.rows.clear();
-                    ops::largest(logits, self.shortlist, &mut w.rows);
+                    ops::from_key(logits, least, &mut w.rows);
                     logits.fill(f32::NEG_INFINITY);
                     out.apply_rows(x, &w.rows, logits);
                 }

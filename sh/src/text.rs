@@ -1355,6 +1355,25 @@ const fn roots<const N: usize>(cube: bool) -> [u32; N] {
 const START: [u32; 8] = roots(false);
 static ROUND: [u32; 64] = roots(true);
 
+/// Whether the processor has BMI1 and BMI2. Asked once: `cpuid` is slow in a virtual machine.
+#[cfg(target_arch = "x86_64")]
+fn fast_rotate() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static KNOWN: AtomicU8 = AtomicU8::new(0);
+    match KNOWN.load(Relaxed) {
+        0 => {
+            #[allow(unused_unsafe)] // __cpuid became a safe function in newer toolchains
+            let has = unsafe {
+                use core::arch::x86_64::{__cpuid, __cpuid_count};
+                __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx & 0x108 == 0x108
+            };
+            KNOWN.store(1 + has as u8, Relaxed);
+            has
+        }
+        known => known == 2,
+    }
+}
+
 /// SHA-256 of data given in parts, such as a file read piece by piece.
 pub struct Sha256 {
     h: [u32; 8],
@@ -1414,26 +1433,63 @@ impl Sha256 {
     }
 
     fn block(&mut self, block: &[u8]) {
-        let mut w = [0u32; 64];
+        #[cfg(target_arch = "x86_64")]
+        if fast_rotate() {
+            // SAFETY: the processor has these instructions, which use no vector registers.
+            return unsafe { self.block_bmi(block) };
+        }
+        self.rounds(block);
+    }
+
+    /// The same, compiled for processors that rotate into another register.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "bmi1,bmi2")]
+    unsafe fn block_bmi(&mut self, block: &[u8]) {
+        self.rounds(block);
+    }
+
+    #[inline(always)]
+    fn rounds(&mut self, block: &[u8]) {
+        let mut w = [0u32; 16];
         for (v, b) in w.iter_mut().zip(block.chunks_exact(4)) {
             *v = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
         }
-        for i in 16..64 {
-            let (a, b) = (w[i - 15], w[i - 2]);
-            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ a >> 3;
-            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ b >> 10;
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        // Named variables rather than a rotated array: without SSE, as in the IronMind
-        // kernel, rotating an array is a call to memmove, 8 times slower in all.
+        // Each round changes two of the eight variables; giving the next round the
+        // others under new names saves moving them.
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choice = e & f ^ !e & g;
-            let t1 = h.wrapping_add(s1).wrapping_add(choice).wrapping_add(ROUND[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let most = a & b ^ a & c ^ b & c;
-            (h, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(s0).wrapping_add(most));
+        macro_rules! round {
+            ($a:ident $b:ident $c:ident $d:ident $e:ident $f:ident $g:ident $h:ident, $i:expr, $n:expr) => {
+                if $i > 0 {
+                    let (x, y) = (w[($n + 1) & 15], w[($n + 14) & 15]);
+                    let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ x >> 3;
+                    let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ y >> 10;
+                    w[$n] = w[$n].wrapping_add(s0).wrapping_add(w[($n + 9) & 15]).wrapping_add(s1);
+                }
+                let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let choice = $g ^ $e & ($f ^ $g);
+                let t1 = $h.wrapping_add(s1).wrapping_add(choice).wrapping_add(ROUND[$i + $n]).wrapping_add(w[$n]);
+                let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(s0).wrapping_add($a & $b | $c & ($a | $b));
+            };
+        }
+        for i in [0, 16, 32, 48] {
+            round!(a b c d e f g h, i, 0);
+            round!(h a b c d e f g, i, 1);
+            round!(g h a b c d e f, i, 2);
+            round!(f g h a b c d e, i, 3);
+            round!(e f g h a b c d, i, 4);
+            round!(d e f g h a b c, i, 5);
+            round!(c d e f g h a b, i, 6);
+            round!(b c d e f g h a, i, 7);
+            round!(a b c d e f g h, i, 8);
+            round!(h a b c d e f g, i, 9);
+            round!(g h a b c d e f, i, 10);
+            round!(f g h a b c d e, i, 11);
+            round!(e f g h a b c d, i, 12);
+            round!(d e f g h a b c, i, 13);
+            round!(c d e f g h a b, i, 14);
+            round!(b c d e f g h a, i, 15);
         }
         for (sum, v) in self.h.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *sum = sum.wrapping_add(v);

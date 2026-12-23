@@ -1,5 +1,6 @@
 """One chat, IronMind against Linux: load the model, then ask three questions in
-one conversation. Runs alternate between the two, and the table gives medians.
+one conversation. Runs alternate, each round starts with another contestant and each run
+after a pause, so none always gets the hottest processor. The table gives medians.
 Both must give the same answers.
 
 A third contestant, "Linux VM", runs that same program under Linux in the same
@@ -11,10 +12,13 @@ Run from the repository in WSL, after ./build.sh and
   cargo build --release -p llm --example chat
   RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR=~/.cache/rustos-static \\
     cargo build --release -p llm --example chat --target x86_64-unknown-linux-gnu
-Usage: python3 tools/race.py [runs, default 4]"""
+Usage: python3 tools/race.py [runs, default 3; a multiple of 3 is fairest]"""
 import re, statistics, struct, subprocess, sys, time
 
 from agents import CORES, EXE, MODEL, QUESTIONS, fnv, os, select, ROOT
+
+
+PAUSE = 5  # seconds for the processor to cool down
 
 
 def linux():
@@ -113,13 +117,14 @@ def ironmind():
 
 
 def main():
-    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    runs = int(sys.argv[1]) if len(sys.argv) > 1 else 3
     contestants = [("Linux", linux), ("IronMind", ironmind)]
     if os.path.exists(WSL_KERNEL) and os.path.exists(STATIC):
         contestants.insert(1, ("Linux VM", linux_vm))
     results = {name: [] for name, _ in contestants}
     for i in range(runs):
-        for name, run in contestants:
+        for name, run in contestants[i % len(contestants):] + contestants[:i % len(contestants)]:
+            time.sleep(PAUSE)
             load, firsts, speeds, answers = run()
             results[name].append((load, statistics.median(firsts), statistics.median(speeds), answers))
             print(f"run {i + 1}, {name}: loaded in {load:.2f} s, first word {statistics.median(firsts):.2f} s, "

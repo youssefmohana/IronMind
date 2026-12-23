@@ -784,6 +784,9 @@ def chat(m, ok):
         assert time.time() < start + 120, "the answer was not stopped"
     m.click(697, 143)  # New chat
     ok("an answer can be stopped")
+    m.send("agents 8")
+    m.expect(r"\n\(8 agents: \d+ tokens in", 900)
+    ok("eight agents share the chat's model and memory")
     m.send("kill 1")
     m.expect(r"\[job 1\] stopped")
     m.send("mem")
