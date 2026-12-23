@@ -61,7 +61,8 @@ fn main() {
             count < 300
         });
         let first = first.unwrap_or_default();
-        let speed = count as f32 / (start.elapsed() - first).as_secs_f32();
+        // The first token belongs to the question, as in IronMind's chat.
+        let speed = (count.max(1) - 1) as f32 / (start.elapsed() - first).as_secs_f32();
         println!();
         let drafted = chat.drafted - drafted;
         eprintln!("[{end:?}, first word after {:.2} s, then {speed:.1} tokens/s, {drafted} of {count} drafted]", first.as_secs_f32());

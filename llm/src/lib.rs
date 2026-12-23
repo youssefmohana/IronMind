@@ -223,19 +223,8 @@ impl Chat {
     /// Reads a question and the start of the answer, so that the scores for the
     /// answer's first token are in `logits(0)`. Some end if it stopped there.
     fn read(&mut self, text: &str, step: &mut impl FnMut(Step) -> bool) -> Option<End> {
-        let before = self.talk.pending.len();
-        self.turn("user", text);
-        self.talk.pending.push(self.start);
-        self.tokenizer.encode("assistant", &mut self.talk.pending);
-        self.tokenizer.encode("\n", &mut self.talk.pending);
-        // Leave room for an answer.
-        if self.talk.position + self.talk.pending.len() + 16 > self.model.context {
-            self.talk.pending.truncate(before);
-            return Some(End::Full);
-        }
-
+        let Some(prompt) = self.prompt(text) else { return Some(End::Full) };
         // Read the question `BATCH` tokens per pass over the weights.
-        let prompt = core::mem::take(&mut self.talk.pending);
         for (i, part) in prompt.chunks(BATCH).enumerate() {
             let last = (i + 1) * BATCH >= prompt.len();
             self.model.steps_at(part, &places(self.talk.slot, self.talk.position)[..part.len()], last as usize);
@@ -247,6 +236,22 @@ impl Chat {
             }
         }
         None
+    }
+
+    /// The tokens to read for a question: what is pending, the question, and the
+    /// start of the answer. None if there is no room for them and an answer.
+    fn prompt(&mut self, text: &str) -> Option<Vec<u32>> {
+        let before = self.talk.pending.len();
+        self.turn("user", text);
+        self.talk.pending.push(self.start);
+        self.tokenizer.encode("assistant", &mut self.talk.pending);
+        self.tokenizer.encode("\n", &mut self.talk.pending);
+        // Leave room for an answer.
+        if self.talk.position + self.talk.pending.len() + 16 > self.model.context {
+            self.talk.pending.truncate(before);
+            return None;
+        }
+        Some(core::mem::take(&mut self.talk.pending))
     }
 
     /// Answer a message. `step` is told about progress and returns false to stop.
@@ -335,14 +340,23 @@ impl Chat {
         self.model.set_talks(n);
         let mut talks: Vec<Talk> = (0..n).map(|slot| Talk::new(slot, seed)).collect();
         let (mut ends, mut next) = (alloc::vec![None; n], alloc::vec![0; n]);
+        let mut prompts = Vec::with_capacity(n);
         for (i, q) in questions.iter().enumerate() {
             core::mem::swap(&mut self.talk, &mut talks[i]);
             self.reset();
-            ends[i] = self.read(q, &mut |_| true);
-            if ends[i].is_none() {
-                next[i] = self.choose(0);
+            let prompt = self.prompt(q);
+            if prompt.is_none() {
+                ends[i] = Some(End::Full);
             }
+            prompts.push(prompt.unwrap_or_default());
             core::mem::swap(&mut self.talk, &mut talks[i]);
+        }
+        let waiting: Vec<usize> = (0..n).filter(|&i| ends[i].is_none()).collect();
+        self.read_all(&waiting, &prompts, &mut talks);
+        // The last token of each prompt gives the scores for the first of the answer.
+        for group in waiting.chunks(BATCH) {
+            let fed: Vec<(usize, u32)> = group.iter().map(|&i| (i, prompts[i][prompts[i].len() - 1])).collect();
+            self.advance(&fed, &mut talks, &mut next);
         }
         loop {
             let waiting: Vec<usize> = (0..n).filter(|&i| ends[i].is_none()).collect();
@@ -350,7 +364,7 @@ impl Chat {
                 break;
             }
             for group in waiting.chunks(BATCH) {
-                let (mut tokens, mut at, mut fed) = (Vec::new(), Vec::new(), Vec::new());
+                let mut fed = Vec::new();
                 for &i in group {
                     core::mem::swap(&mut self.talk, &mut talks[i]);
                     let token = next[i];
@@ -365,24 +379,14 @@ impl Chat {
                         } else if !go_on {
                             Some(End::Stopped)
                         } else {
-                            self.talk.history.push(token);
-                            tokens.push(token);
-                            at.push((self.talk.slot, self.talk.position));
-                            fed.push(i);
+                            fed.push((i, token));
                             None
                         }
                     };
                     core::mem::swap(&mut self.talk, &mut talks[i]);
                 }
-                if tokens.is_empty() {
-                    continue;
-                }
-                self.model.steps_at(&tokens, &at, tokens.len());
-                for (j, &i) in fed.iter().enumerate() {
-                    core::mem::swap(&mut self.talk, &mut talks[i]);
-                    self.talk.position += 1;
-                    next[i] = self.choose(j);
-                    core::mem::swap(&mut self.talk, &mut talks[i]);
+                if !fed.is_empty() {
+                    self.advance(&fed, &mut talks, &mut next);
                 }
             }
         }
@@ -390,6 +394,44 @@ impl Chat {
         self.talk = Talk::new(0, self.settings.seed);
         self.reset();
         ends.into_iter().map(|e| e.unwrap_or(End::Finished)).collect()
+    }
+
+    /// Reads all of the prompts but their last tokens, for the talks listed. What all
+    /// of them start with is read once and copied; the rest shares passes.
+    fn read_all(&mut self, waiting: &[usize], prompts: &[Vec<u32>], talks: &mut [Talk]) {
+        let Some((&first, others)) = waiting.split_first() else { return };
+        let same = |i: usize| prompts[first].iter().zip(&prompts[i]).take_while(|(a, b)| a == b).count().min(prompts[i].len() - 1);
+        let shared = waiting.iter().map(|&i| same(i)).min().unwrap_or(0);
+        let feed = |model: &mut Model, list: &[(u32, (usize, usize))]| {
+            for part in list.chunks(BATCH) {
+                let (tokens, at): (Vec<u32>, Vec<(usize, usize)>) = part.iter().copied().unzip();
+                model.steps_at(&tokens, &at, 0);
+            }
+        };
+        let of = |i: usize, range: core::ops::Range<usize>| range.map(move |p| (prompts[i][p], (i, p)));
+        feed(&mut self.model, &of(first, 0..shared).collect::<Vec<_>>());
+        for &i in others {
+            self.model.copy_talk(first, i, shared);
+        }
+        feed(&mut self.model, &waiting.iter().flat_map(|&i| of(i, shared..prompts[i].len() - 1)).collect::<Vec<_>>());
+        for &i in waiting {
+            talks[i].position = prompts[i].len() - 1;
+            talks[i].history.extend_from_slice(&prompts[i][..prompts[i].len() - 1]);
+        }
+    }
+
+    /// One pass that feeds each talk listed its token, up to `BATCH` of them, and
+    /// chooses the token after it, into `next`.
+    fn advance(&mut self, fed: &[(usize, u32)], talks: &mut [Talk], next: &mut [u32]) {
+        let (tokens, at): (Vec<u32>, Vec<(usize, usize)>) = fed.iter().map(|&(i, t)| (t, (talks[i].slot, talks[i].position))).unzip();
+        self.model.steps_at(&tokens, &at, tokens.len());
+        for (j, &(i, token)) in fed.iter().enumerate() {
+            core::mem::swap(&mut self.talk, &mut talks[i]);
+            self.talk.history.push(token);
+            self.talk.position += 1;
+            next[i] = self.choose(j);
+            core::mem::swap(&mut self.talk, &mut talks[i]);
+        }
     }
 
     fn is_end(&self, token: u32) -> bool {

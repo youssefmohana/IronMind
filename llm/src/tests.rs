@@ -67,7 +67,7 @@ fn tiny() -> Vec<u8> {
         key(&mut f, name, 8);
         text(&mut f, value);
     }
-    for (name, v) in [("embedding_length", width), ("feed_forward_length", hidden), ("attention.head_count", heads), ("attention.head_count_kv", shared), ("block_count", 2), ("context_length", 160)] {
+    for (name, v) in [("embedding_length", width), ("feed_forward_length", hidden), ("attention.head_count", heads), ("attention.head_count_kv", shared), ("block_count", 2), ("context_length", 16384)] {
         key(&mut f, &format!("qwen2.{name}"), 4);
         f.extend((v as u32).to_le_bytes());
     }
@@ -295,6 +295,22 @@ fn agents_answer_as_if_each_asked_alone() {
         });
         assert_eq!(alone_again, alone[0]);
     }
+}
+
+#[test]
+fn agents_share_the_memory_of_the_chat() {
+    let file = tiny();
+    let mut model = Chat::load(&mut Memory(&file, 0), usize::MAX, Settings::new(5), |_| {}).unwrap().model;
+    let whole = model.context;
+    assert!(whole >= 16 << 10, "too short to split");
+    let one = model.memory();
+    model.set_talks(8);
+    assert_eq!((model.talks(), model.context, model.memory()), (8, whole / 8, one));
+    // Only when that leaves too little for an answer is more taken.
+    model.set_talks(whole / 1024);
+    assert_eq!((model.context, model.memory()), (2048, 2 * one));
+    model.set_talks(1);
+    assert_eq!((model.talks(), model.context, model.memory()), (1, whole, one));
 }
 
 #[test]

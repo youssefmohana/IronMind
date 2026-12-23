@@ -19,7 +19,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
 <img src="https://img.shields.io/badge/boots-UEFI%20x86--64-3FE0F0?style=flat-square" alt="Boots on UEFI x86-64">
-<img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
+<img src="https://img.shields.io/badge/8%20AI%20agents-105%20tok%2Fs-A48BFF?style=flat-square" alt="8 AI agents at once: 105 tokens per second">
 <img src="https://img.shields.io/badge/tests-boots%20%2B%2061%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 61 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
 <img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-8D93A8?style=flat-square" alt="License: MIT or Apache 2.0">
@@ -76,16 +76,16 @@ How it works, and what it does not protect against, is in **[Teams of machines](
 
 Same laptop, same Rust code on both sides, medians of several runs. Details are in [Benchmarks](#benchmarks-ironmind-against-linux).
 
-<p align="center"><img src="bench/dashboard.svg" alt="IronMind against Linux: loads the model in 0.5 s, 29.2 tokens/s in one chat, 59.0 tokens/s with 8 agents at once against 34.6 on Linux, every answer checked" width="900"></p>
+<p align="center"><img src="bench/dashboard.svg" alt="IronMind against Linux: 104.6 tokens/s with 8 agents at once against 44.2, 419 GFLOPS against 362, 33.8 tokens/s in one chat against 41.9, every answer checked" width="900"></p>
 
 | | **IronMind 0.6** | Ubuntu Linux (WSL2) | Windows 11 |
 |---|---|---|---|
 | Kernel | Its own, Rust | Linux, C | NT, C and C++ |
-| Load a 0.5B language model | **0.5 s** | 0.5 s | not measured ¹ |
-| Answers, Qwen2.5-Coder 0.5B | 29.2 tokens/s | 30.2 tokens/s | not measured ¹ |
-| 8 AI agents at once, same model | **59.0 tokens/s** | 34.6 tokens/s, a process each | not measured ¹ |
-| f32 matrix product, all cores | **25.43 GFLOPS** | 24.71 GFLOPS | not measured ¹ |
-| ChaCha20 encryption | **1391.8 MB/s** | 1354.1 MB/s | not measured ¹ |
+| 8 AI agents at once, same model | **104.6 tokens/s** | 44.2 tokens/s, a process each | not measured ¹ |
+| f32 matrix product, all cores | **419 GFLOPS** | 362 GFLOPS | not measured ¹ |
+| ChaCha20 encryption | **19.8 GB/s** | 18.9 GB/s | not measured ¹ |
+| One chat, Qwen2.5-Coder 0.5B | 33.8 tokens/s | **41.9 tokens/s** | not measured ¹ |
+| Load a 0.5B language model | 0.7 s | **0.3 s**, file already in memory | not measured ¹ |
 | Memory budget for each AI job | Built in, always on | cgroups, set up by hand | Job objects, set up by hand |
 | A job over budget | Stopped alone, all memory back | OOM killer picks a process | Allocation fails |
 | Untrusted apps | WebAssembly sandbox, by default | Containers, by hand | AppContainer, for store apps |
@@ -93,7 +93,7 @@ Same laptop, same Rust code on both sides, medians of several runs. Details are 
 
 ¹ Windows needs the same benchmark built as a Windows program. This laptop's Smart App Control blocks unsigned programs, including Rust's own build scripts, and Windows 11 cannot turn it back on once it is off. So these stay unmeasured until the benchmark has a signed build.
 
-IronMind ties Linux on language models within this laptop's noise, and matches or beats it on the six AI and security tests. Both read about 375 MB of weights per token, which is close to what the laptop's memory delivers. The next gains come from reading fewer bytes and from GPUs.
+IronMind wins where many agents share one model, wins on matrix products, and is level on most of the other tests. Linux still wins on a single chat and on loading. Both sides run the same math code, so every engine speed-up helps Linux too.
 
 ## What's in it
 
@@ -201,7 +201,7 @@ The kernel heap includes the desktop's four screen buffers, 16 bytes a pixel: 15
 
 ### A language model answering
 
-<p align="center"><img src="diagrams/model.svg" alt="Loading a model in 0.5 s, then each token: 24 layers, a vocabulary guess, 256 exact rows, sampling, with drafts" width="900"></p>
+<p align="center"><img src="diagrams/model.svg" alt="Loading a model in 0.7 s, then each token: 24 layers, a vocabulary guess, 2,048 exact rows, sampling, with drafts" width="900"></p>
 
 ### A Windows program
 
@@ -241,33 +241,35 @@ One laptop, an Intel i7-9750H with 6 cores and 12 threads. Both sides run the sa
 
 ### AI and security, `run bench`
 
-Six tests, all cores, best of three runs each:
+Six tests, 12 cores, medians of six runs. [`tools/suite.py`](tools/suite.py) alternates between the two and pauses IronMind's virtual machine while Linux is measured, since a running one takes processor time from it:
 
-| Area | Test | IronMind | Linux | IronMind ÷ Linux |
-|---|---|---|---|---|
-| AI | f32 matrix product | **25.43** GFLOPS | 24.71 GFLOPS | 1.03 |
-| AI | LLM int8 weights streamed | **14.66** GB/s | 14.93 GB/s | 0.98 |
-| AI | memory read | **16.37** GB/s | 16.81 GB/s | 0.97 |
-| Security | SHA-256 hashing | **531.13** MB/s | 548.79 MB/s | 0.97 |
-| Security | ChaCha20 encryption | **1391.8** MB/s | 1354.1 MB/s | 1.03 |
-| Security | CRC-32 integrity | **9.24** GB/s | 9.35 GB/s | 0.99 |
+| Area | Test | IronMind | Linux | IronMind ÷ Linux | IronMind before round 9, same day |
+|---|---|---|---|---|---|
+| AI | f32 matrix product | **419.1** GFLOPS | 362.1 GFLOPS | 1.16 | 38.3 |
+| AI | LLM int8 weights streamed | **14.5** GB/s | 14.1 GB/s | 1.03 | 11.8 |
+| AI | memory read | 16.2 GB/s | **16.3** GB/s | 1.00 | 14.6 |
+| Security | SHA-256 hashing | **1,224.9** MB/s | 1,199.8 MB/s | 1.02 | 825 |
+| Security | ChaCha20 encryption | **19,845.9** MB/s | 18,894.7 MB/s | 1.05 | 1,788 |
+| Security | CRC-32 integrity | 113.2 GB/s | **126.1** GB/s | 0.90 | 63.2 |
+
+Round 9 changed the matrix product, SHA-256 and ChaCha20. The other three run the same code as before, so their differences show how much this laptop varies.
 
 ```text
-f32 matrix product         IronMind ████████████████████████████▏  25.43 GFLOPS
-                           Linux  ███████████████████████████▏   24.71 GFLOPS
-LLM int8 weights streamed  IronMind ███████████████████████████▏   14.66 GB/s
-                           Linux  ████████████████████████████▏  14.93 GB/s
-memory read                IronMind ███████████████████████████▏   16.37 GB/s
-                           Linux  ████████████████████████████▏  16.81 GB/s
-SHA-256 hashing            IronMind ███████████████████████████▏   531.13 MB/s
-                           Linux  ████████████████████████████▏  548.79 MB/s
-ChaCha20 encryption        IronMind ████████████████████████████▏  1391.8 MB/s
-                           Linux  ███████████████████████████▏   1354.1 MB/s
-CRC-32 integrity           IronMind ████████████████████████████▏  9.24 GB/s
-                           Linux  ████████████████████████████▏  9.35 GB/s
+f32 matrix product         IronMind ████████████████████████████  419.1 GFLOPS
+                           Linux    ████████████████████████      362.1 GFLOPS
+LLM int8 weights streamed  IronMind ████████████████████████████  14.5 GB/s
+                           Linux    ███████████████████████████   14.1 GB/s
+memory read                IronMind ████████████████████████████  16.2 GB/s
+                           Linux    ████████████████████████████  16.3 GB/s
+SHA-256 hashing            IronMind ████████████████████████████  1,224.9 MB/s
+                           Linux    ███████████████████████████   1,199.8 MB/s
+ChaCha20 encryption        IronMind ████████████████████████████  19,845.9 MB/s
+                           Linux    ███████████████████████████   18,894.7 MB/s
+CRC-32 integrity           IronMind █████████████████████████     113.2 GB/s
+                           Linux    ████████████████████████████  126.1 GB/s
 ```
 
-IronMind matches Linux on every test, within the noise. Here's why that's worth something:
+IronMind is ahead on matrix products and behind on CRC-32. The other four differ by no more than this laptop's noise. How it keeps up:
 
 - IronMind has no hardware floating point outside its assembly, because the kernel is compiled for software floats. Every hot loop here is AVX2 assembly or integer code, so nothing falls back to slow software floats.
 - Helper cores spin a few milliseconds between pieces of work and only then sleep. Under virtualization a wake-up costs a lot, so this keeps them cheap.
@@ -281,57 +283,48 @@ In IronMind, type `run bench --mem 256M`, or open the Benchmark app in the dock 
 
 ### A language model: Qwen2.5-Coder 0.5B
 
-Three questions per run, four runs each, medians. Both use the same settings, so drafting and sampling behave the same. IronMind runs with KVM in Docker in WSL2, with the desktop on; Linux runs in WSL2 with the model file already in its cache:
-
-| | Loading | First word | Answers | Round 5 |
-|---|---|---|---|---|
-| Linux, 8 threads | **0.5 s** | **0.21 s** | **30.2** tokens/s | 0.9 s, 28.0 |
-| IronMind, 8 cores, with the desktop | **0.5 s** | 0.22 s | 29.2 tokens/s | 2.0 s, 23.0 |
-
-In the three runs the laptop left alone, IronMind loaded in 0.4 to 0.5 s and answered at 28 to 32 tokens/s, Linux at 0.4 to 0.6 s and 29 to 34. Within this laptop's noise, the two now tie.
-
-**The same race, fair on both sides.** The table above puts IronMind in a virtual machine inside WSL2, and Linux in WSL2 itself. [`tools/race.py`](tools/race.py) now adds a third run: the kernel WSL2 runs on, booted in the same QEMU with KVM as IronMind (8 cores, in Docker), with the same chat program, built static, and the model in its initramfs. The chat now runs as a program in user mode on IronMind, and both sides use a fixed seed, so all three gave the same answers in every run. Four runs each, medians:
+[`tools/race.py`](tools/race.py) asks three questions in one conversation, three runs each, medians. Each round starts with a different system, with a pause between runs, so none always gets the hottest processor. The third contestant is the kernel WSL2 runs on, booted in the same QEMU with KVM as IronMind. All three gave the same answers in every run:
 
 | 8 cores | Loading | First word | Answers |
 |---|---|---|---|
-| Linux in WSL2 | 0.45 s | 0.19 s | 34.6 tokens/s |
-| Linux in the same virtual machine as IronMind | **0.40 s** | **0.18 s** | **41.5** tokens/s |
-| IronMind, chat in user mode, with the desktop | 0.55 s | 0.20 s | 35.6 tokens/s |
+| Linux in WSL2 | **0.30 s** | **0.08 s** | **41.9** tokens/s |
+| Linux in the same virtual machine as IronMind | **0.30 s** | **0.08 s** | 41.8 tokens/s |
+| IronMind, chat in user mode, with the desktop | 0.70 s | 0.10 s | 33.8 tokens/s |
 
-Linux in the virtual machine is ahead: about 15% faster answers, steadier from answer to answer (39 to 45 tokens/s, IronMind 25 to 44), and a faster load. IronMind's slow answers come in runs.
+**Linux wins this one.** IronMind can answer as fast, but not every time: an earlier race with the same engine gave 41.4 tokens/s against 41.7 for Linux in the same virtual machine. Its answers range from 31 to 45 tokens/s, Linux's from 35 to 47. Part of the lead reported here before was a mistake in the measurement: the Linux program counted one token more than IronMind did, which made its short answers look up to 14% faster.
 
-What the search for the cause has ruled out so far, each measured: the desktop (no change with no screen at all), the virtual devices (no change with only a disk and a serial port), 4 KB pages (878 of 881 MB of the chat's memory is in 2 MB pages, and the host backs all of it with 2 MB pages), and the cost of sharing work (waiting for helper cores is 5 to 6% of an answer). A slow answer is slower everywhere, single-core code included. One idea was tried and dropped: core 0 joining the shared work as well. It gave every share all 7 other cores, but answers came out slower, 36.0 against 38.7 tokens/s over 12 answers each, old and new kernels alternating. Help with this one is welcome, see [Join in](#join-in).
-
-What changed during this work, on IronMind:
-
-```text
-Loading     start  ██████████████████████████████▏  6.2 s
-            round 5 █████████▋                      2.0 s
-            now    ██▍                              0.4 to 0.5 s
-First word  start  ██████████████████████████████▏  about 0.8 s
-            now    ████████▎                        0.22 s
-Answers     start  ███████████████████▍             18.5 tokens/s
-            now    ██████████████████████████████▏  29.2 tokens/s
-```
+What the search for the cause has ruled out so far, each measured: the desktop (no change with no screen at all), the virtual devices (no change with only a disk and a serial port), 4 KB pages (878 of 881 MB of the chat's memory is in 2 MB pages, and the host backs all of it with 2 MB pages), and the cost of sharing work (waiting for helper cores is 5 to 6% of an answer). A slow answer is slower everywhere, single-core code included. One idea was tried and dropped: core 0 joining the shared work as well. It gave every share all 7 other cores, but answers came out slower, 36.0 against 38.7 tokens/s over 12 answers each, old and new kernels alternating. A profile of each step inside both virtual machines found the same cycles spent in the model, 4.2 s against 4.4 s for the same answers, and under 20 ms outside it. Keeping the helper cores inside the program between products was also tried and dropped: 8 agents then fell from about 110 to 60 tokens/s in some runs. Help with this one is welcome, see [Join in](#join-in).
 
 ### Many agents at once
 
-Agent systems run several conversations against one model at the same time. With `agents 8`, IronMind keeps one copy of the weights and gives each agent its own memory of its conversation. Each pass over the weights then moves up to 8 agents on by a token, so the weights are read once for all of them, where 8 separate programs read them 8 times. [`tools/agents.py`](tools/agents.py) runs the same agents three ways, one round each:
+Agent systems run several conversations against one model at the same time. With `agents 8`, IronMind keeps one copy of the weights and gives each agent its own memory of its conversation. Each pass over the weights then moves up to 8 agents on by a token, so the weights are read once for all of them, where 8 separate programs read them 8 times. [`tools/agents.py`](tools/agents.py) runs the same agents three ways, medians of three rounds:
 
 | Agents | Linux, one process each | Linux, one process for all | IronMind, `agents` |
 |---|---|---|---|
-| 1 | 16.8 tokens/s | 4.8 tokens/s | 15.9 tokens/s |
-| 4 | 31.0 tokens/s | 41.8 tokens/s | **41.8 tokens/s** |
-| 8 | 34.6 tokens/s, all done after 11.9 s | 53.9 tokens/s, 7.5 s | **59.0 tokens/s, 6.9 s** |
+| 1 | **24.6 tokens/s** | 20.6 tokens/s | 15.3 tokens/s |
+| 4 | 42.0 tokens/s, all done after 3.3 s | 55.4 tokens/s, 2.5 s | **58.1 tokens/s, 2.3 s** |
+| 8 | 44.2 tokens/s, all done after 8.0 s | 97.0 tokens/s, 3.6 s | **104.6 tokens/s, 3.3 s** |
 
 Tokens per second count every agent's answer together. Each agent asks one of the three questions above, with the same seed everywhere.
 
-**It is also a test.** For each agent, an FNV-1a checksum of its answer must match in all three setups, and it must match the question asked alone. In this run all 13 answers matched byte for byte, IronMind against Linux included. The engine's own test, `agents_answer_as_if_each_asked_alone`, checks the same for 11 agents in groups, with and without sampling.
+**It is also a test.** For each agent, an FNV-1a checksum of its answer must match in all three setups, and it must match the question asked alone. All answers matched byte for byte, IronMind against Linux included. The engine's own test, `agents_answer_as_if_each_asked_alone`, checks the same for 11 agents in groups, with and without sampling.
 
-Linux gets the same gain when one process uses the engine's `ask_all`, as the middle column shows. The difference is what each system does by default: on IronMind every chat goes through the one model job, while on Linux each agent is usually a program of its own. One round on a noisy laptop: the 1-agent row of the middle column is mostly the noise of a single short answer.
+Linux gets the same gain when one process uses the engine's `ask_all`, as the middle column shows. The difference is what each system does by default: on IronMind every chat goes through the one model job, while on Linux each agent is usually a program of its own. The 1-agent row is a single answer of 7 tokens, so mostly the time to read the question.
+
+A chat's memory is sized to the PC, and agents now split it between them. Before, `agents 8` in a chat with a long memory asked for eight times as much and ended the model.
 
 <details>
 <summary><b>How IronMind got faster, round by round</b></summary>
+
+**Round 9: agents about twice as fast, matrix products 11 times.** All of it is in the shared engine, so Linux gains the same:
+
+- **Weights unpacked once for all agents.** The kernels for packed weights unpacked every weight again for each of the 8 tokens in a pass. They now keep 256 unpacked weights in registers and run all 8 tokens past them. The sums are the same to the bit.
+- **Prompts read together.** Agents' prompts start the same way. That start is read once and copied, and the rest of all prompts share passes.
+- **Attention and the vocabulary's shortlist** now run on one core per token instead of one core for all.
+- **Matrix product:** 6 rows by 16 columns at a time, with the 96 sums in registers, instead of a row at a time through memory. The same results to the bit.
+- **ChaCha20:** eight blocks at once with AVX2, 11 times as fast. **SHA-256:** rounds unrolled, with the BMI2 rotations where the processor has them, about 30% faster on one core.
+
+On Linux, old and new engines alternating with 8 agents: 53 to 62 tokens/s before, 111 to 118 after, with the same answers. One chat stays as it was: it waits for memory, not for the processor.
 
 **Round 8: Q6_K and Q4_K as the file packs them, 10% faster again.** Each token now reads about 293 MB, down from 317:
 
@@ -450,7 +443,7 @@ Each step needs the one before:
 
 - [x] **User mode:** Windows console programs run in ring 3, cut off from the kernel.
 - [x] **Many agents:** up to 8 AI agents share one copy of a model, each pass moving all of them forward.
-- [ ] **Faster than Linux on one chat:** IronMind answers at 35.6 tokens/s against 34.6 for Linux in WSL2, but Linux booted in the same kind of virtual machine as IronMind answers at 41.5 and loads in 0.40 s against 0.55. Goal: clearly ahead of Linux in the same virtual machine, in repeated runs. What has been ruled out is listed [under the race](#a-language-model-qwen25-coder-05b).
+- [ ] **Faster than Linux on one chat:** IronMind answers at 33.8 tokens/s against 41.8 for Linux in the same virtual machine, and loads in 0.70 s against 0.30. It reaches Linux's speed in some runs, not in all. Goal: clearly ahead, in repeated runs. What has been ruled out is listed [under the race](#a-language-model-qwen25-coder-05b).
 - [x] **Programs:** every job is a program in user mode: `train`, `infer`, `bench`, `chat`, `hog` and `spin`, on system calls from the `rt` crate. A program can share its work with the other cores, which visit it in ring 3 on their own stacks; a part that runs over 10 s, faults or calls the kernel ends the job.
 - [x] **More Windows:** thread-local storage, heap, virtual memory and files, then the C runtime: a user-mode stand-in for ucrtbase, vcruntime140 and msvcrt that IronMind lays out beside every Windows program, and the 47 kernel32 functions MSVC's static C runtime needs. C programs built by MSVC with `/MD` and `/MT` pass the tests. Next: exceptions, and a MinGW-built test.
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
