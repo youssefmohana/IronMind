@@ -1,7 +1,7 @@
 //! Tasks and AI jobs.
 //!
 //! The kernel tasks are the serial console, the supervisor (admits jobs and cleans up
-//! after them), the desktop, and an idle task. Every AI job runs in its own task, and
+//! after them), the desktop, the team's messenger, and an idle task. Every AI job runs in its own task, and
 //! so does each shell session. The timer preempts jobs and sessions, so neither a
 //! busy nor a stuck one can block the rest. Like a job, a session has its own
 //! memory, and a crash only restarts it.
@@ -26,9 +26,11 @@ const SUPERVISOR: usize = 1;
 /// The first core's idle task. The other cores' come after the sessions.
 const IDLE: usize = 2;
 pub const DESKTOP: usize = 3;
-const FIRST_JOB: usize = 4;
+/// Talks to the other machines of a team, see `team`.
+pub const TEAM: usize = 4;
+const FIRST_JOB: usize = 5;
 /// Shell sessions, see `session`.
-pub const SESSIONS: usize = 2;
+pub const SESSIONS: usize = crate::session::REMOTE + 1;
 /// Jobs that may run at once grow with the PC's memory, see `memory::max_jobs`;
 /// the sessions' tasks come after them, and the job list keeps 8 per job.
 const _: () = assert!(FIRST_JOB + memory::MOST_JOBS + SESSIONS <= 64);
@@ -292,9 +294,10 @@ pub fn idle_ticks() -> u64 {
 
 /// The code that called this becomes the shell task. The other cores' idle
 /// tasks are what they run now, see `smp`.
-pub fn init(desktop: Option<extern "C" fn() -> !>) {
-    let (a, b, c) = (new_stack(), new_stack(), new_stack());
-    assert!(!a.is_null() && !b.is_null() && !c.is_null());
+pub fn init(desktop: Option<extern "C" fn() -> !>, team: extern "C" fn() -> !) {
+    let (a, b, d) = (new_stack(), new_stack(), new_stack());
+    assert!(!a.is_null() && !b.is_null() && !d.is_null());
+    let desktop = desktop.map(|entry| (entry, new_stack()));
     let cores = smp::cores() as usize;
     assert!(slots() + cores - 1 <= MOST_TASKS);
     // Built outside the lock, on the kernel heap: no job runs yet.
@@ -309,7 +312,8 @@ pub fn init(desktop: Option<extern "C" fn() -> !>) {
         ON_CPU[SHELL].store(0, Ordering::Relaxed);
         s.tasks[SUPERVISOR].prepare(a, STACK, supervisor);
         s.tasks[IDLE].prepare(b, STACK, idle);
-        if let Some(entry) = desktop {
+        s.tasks[TEAM].prepare(d, STACK, team);
+        if let Some((entry, c)) = desktop {
             s.tasks[DESKTOP].prepare(c, STACK, entry);
         }
         for core in 1..cores {
@@ -337,7 +341,7 @@ pub fn current_session() -> Option<usize> {
 }
 
 /// The user of each shell session. Root at first, see `users`.
-static SESSION_USERS: [AtomicU16; SESSIONS] = [AtomicU16::new(0), AtomicU16::new(0)];
+static SESSION_USERS: [AtomicU16; SESSIONS] = [const { AtomicU16::new(0) }; SESSIONS];
 
 pub fn set_session_user(n: usize, user: u16) {
     SESSION_USERS[n].store(user, Ordering::Relaxed);
@@ -608,7 +612,7 @@ impl Sched {
 
     /// Kernel tasks first, then jobs and sessions in turn.
     fn pick(&self, core: usize) -> usize {
-        for t in [SUPERVISOR, SHELL, DESKTOP] {
+        for t in [SUPERVISOR, SHELL, TEAM, DESKTOP] {
             if self.free_for(t, core) {
                 return t;
             }
@@ -772,6 +776,10 @@ pub fn wake_job(id: u32) {
 /// Whether the job is queued or running.
 pub fn is_active(id: u32) -> bool {
     SCHED.with(|s| s.jobs.iter().any(|j| j.id == id && j.state.active()))
+}
+
+pub fn state(id: u32) -> JobState {
+    SCHED.with(|s| s.jobs.iter().find(|j| j.id == id).map_or(JobState::Empty, |j| j.state))
 }
 
 pub fn result(id: u32) -> Text {

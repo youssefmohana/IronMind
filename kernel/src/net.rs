@@ -15,12 +15,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{fence, AtomicU16, Ordering};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
-use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
+use smoltcp::phy::{Device, DeviceCapabilities, Loopback, Medium, RxToken, TxToken};
 use smoltcp::socket::{dhcpv4, dns, tcp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{ArpOperation, ArpPacket, ArpRepr, DnsQueryType, EthernetAddress, EthernetFrame, EthernetProtocol};
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address};
 
 // Registers of a legacy virtio device, in its first I/O range.
 const FEATURES: u16 = 0x00;
@@ -40,6 +41,8 @@ const BUFFER: usize = 2048;
 const MTU: usize = 1514;
 /// Give up after this long without a packet.
 const WAIT_US: u64 = 15_000_000;
+/// Without an answer from DHCP for this long, a machine makes its own address.
+const DHCP_MS: u64 = 3000;
 
 #[repr(C)]
 struct Descriptor {
@@ -219,14 +222,16 @@ impl Device for Card {
     }
 }
 
-struct Net {
+pub struct Net {
     card: Card,
-    iface: Interface,
-    sockets: SocketSet<'static>,
+    pub iface: Interface,
+    pub sockets: SocketSet<'static>,
     dhcp: SocketHandle,
     dns: SocketHandle,
     router: Option<Ipv4Address>,
     dns_servers: Vec<Ipv4Address>,
+    /// When an address was first needed, in ms.
+    asked: Option<u64>,
 }
 
 static NET: Mutex<Option<Net>> = Mutex::new(None);
@@ -247,12 +252,67 @@ pub fn init() -> Option<[u8; 6]> {
     let mut sockets = SocketSet::new(Vec::new());
     let dhcp = sockets.add(dhcpv4::Socket::new());
     let dns = sockets.add(dns::Socket::new(&[], Vec::new()));
-    NET.with(|n| *n = Some(Net { card, iface, sockets, dhcp, dns, router: None, dns_servers: Vec::new() }));
+    NET.with(|n| *n = Some(Net { card, iface, sockets, dhcp, dns, router: None, dns_servers: Vec::new(), asked: None }));
     Some(mac)
 }
 
+/// Do something with the network, if there is one.
+pub fn with<R>(f: impl FnOnce(&mut Net) -> Result<R, &'static str>) -> Result<R, &'static str> {
+    NET.with(|n| f(n.as_mut().ok_or("no network card: IronMind knows the virtio card of virtual machines")?))
+}
+
+pub fn mac() -> Option<[u8; 6]> {
+    NET.with(|n| n.as_ref().map(|n| n.card.mac))
+}
+
+/// A port for a connection from here: the next one, so that calls made at the
+/// same time do not collide, from a start that differs after each boot.
+pub fn local_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let _ = NEXT.compare_exchange(0, cpu::tsc() as u16 | 1, Ordering::Relaxed, Ordering::Relaxed);
+    49152 + NEXT.fetch_add(1, Ordering::Relaxed) % 16000
+}
+
+/// An address for networks where nothing hands out addresses (RFC 3927), from the
+/// card's own number.
+/// shortcut: no check whether it is taken, two cards that end alike would collide;
+/// ask with ARP first when teams get larger than a few hundred machines.
+fn own_address(mac: [u8; 6]) -> Ipv4Address {
+    Ipv4Address::new(169, 254, 1 + mac[4] % 254, mac[5])
+}
+
 impl Net {
-    fn poll(&mut self) {
+    /// Remember that the machine at `ip` has the network card `mac`, as if it had
+    /// just answered when asked. TCP/IP itself asks for one address a second.
+    pub fn learn(&mut self, ip: Ipv4Address, mac: [u8; 6]) {
+        let Some(own) = self.iface.ipv4_addr() else { return };
+        let answer = ArpRepr::EthernetIpv4 {
+            operation: ArpOperation::Reply,
+            source_hardware_addr: EthernetAddress(mac),
+            source_protocol_addr: ip,
+            target_hardware_addr: EthernetAddress(self.card.mac),
+            target_protocol_addr: own,
+        };
+        let mut inside = Loopback::new(Medium::Ethernet);
+        let Some(send) = inside.transmit(now()) else { return };
+        send.consume(EthernetFrame::<&[u8]>::header_len() + answer.buffer_len(), |bytes| {
+            let mut frame = EthernetFrame::new_unchecked(bytes);
+            frame.set_src_addr(EthernetAddress(mac));
+            frame.set_dst_addr(EthernetAddress(self.card.mac));
+            frame.set_ethertype(EthernetProtocol::Arp);
+            answer.emit(&mut ArpPacket::new_unchecked(frame.payload_mut()));
+        });
+        self.iface.poll_ingress_single(now(), &mut inside, &mut self.sockets);
+    }
+
+    pub fn poll(&mut self) {
+        let now_ms = cpu::uptime_ms();
+        if self.iface.ipv4_addr().is_none() && now_ms > *self.asked.get_or_insert(now_ms) + DHCP_MS {
+            let own = own_address(self.card.mac);
+            self.iface.update_ip_addrs(|a| {
+                let _ = a.push(IpCidr::new(own.into(), 16));
+            });
+        }
         self.iface.poll(now(), &mut self.card, &mut self.sockets);
         match self.sockets.get_mut::<dhcpv4::Socket>(self.dhcp).poll() {
             Some(dhcpv4::Event::Configured(c)) => {
@@ -378,8 +438,7 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
     let handle = NET.with(|n| {
         let n = n.as_mut().ok_or("no network card")?;
         let handle = n.sockets.add(socket);
-        // A local port from the clock, so that quick repeats do not collide.
-        let local = 49152 + (cpu::tsc() % 16000) as u16;
+        let local = local_port();
         let cx = n.iface.context();
         n.sockets.get_mut::<tcp::Socket>(handle).connect(cx, (IpAddress::Ipv4(ip), port), local).map_err(|_| "could not connect")?;
         Ok::<_, &'static str>(handle)

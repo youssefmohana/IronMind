@@ -19,8 +19,10 @@ The first build downloads the Rust and Debian images and took about 20 minutes o
 | Script | Purpose |
 |---|---|
 | `run.sh` | Build and boot. Add `-display none` for the serial shell only |
+| `swarm.sh` | Start several light machines that work as a team, see [Teams](teams.md) |
+| `build.sh node` | Build IronMind without the desktop, for machines that only work |
 | `demo.sh` | Build and run the Docker demo |
-| `test.py` | Boot in QEMU and test the shell, desktop, sound and disk, with restarts and power cuts. Saves `screenshots/`. Set `MODEL` to a .gguf file to test chatting too |
+| `test.py` | Boot in QEMU and test the shell, desktop, sound and disk, with restarts and power cuts. Saves `screenshots/`. Set `MODEL` to a .gguf file to test chatting too. `test.py team` tests several machines together |
 | `disk.sh` | Copy files between this computer and the IronMind disk |
 | `cargo test` | Test everything but the kernel, without booting |
 | `cargo run --release -p sh --example host <folder>` | Try the IronMind shell on Linux, with a folder as its disk |

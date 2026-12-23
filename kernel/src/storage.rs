@@ -57,6 +57,9 @@ fn with<R>(f: impl FnOnce(&mut Fs<Nvme>) -> Result<R, Error>) -> Result<R, &'sta
 
 /// Erase the disk. Only on the user's explicit request.
 pub fn format() -> Result<(), &'static str> {
+    if sched::current_user() != ROOT {
+        return Err(Error::Denied.message());
+    }
     kernel_call(|| {
         STORAGE.with(|s| {
             let disk = match core::mem::replace(s, Storage::None) {

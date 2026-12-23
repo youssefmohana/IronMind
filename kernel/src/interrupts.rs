@@ -1,7 +1,9 @@
 //! Interrupt table and timer.
 
 use crate::cpu::{self, inb, outb, rdmsr, wrmsr, Global, MAX_CORES};
-use crate::{desktop, input, sched, user};
+#[cfg(feature = "desktop")]
+use crate::desktop;
+use crate::{input, sched, user};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -112,6 +114,7 @@ extern "win64" fn interrupt(frame: &mut Frame) -> usize {
             apic_write(0xB0, 0);
             if cpu::core() == 0 {
                 input::poll();
+                #[cfg(feature = "desktop")]
                 if desktop::due() {
                     sched::wake(sched::DESKTOP);
                 }

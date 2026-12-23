@@ -1324,7 +1324,7 @@ pub fn sha256sum(run: &mut Run, args: &[String]) -> Res {
 }
 
 /// The first 32 bits behind the point of a root of `n`.
-fn root_bits(n: u32, cube: bool) -> u32 {
+const fn root_bits(n: u32, cube: bool) -> u32 {
     let n = n as u128;
     // The largest v with v^2 <= n * 2^64, or v^3 <= n * 2^96.
     let (mut low, mut high) = (0u128, 1 << 40);
@@ -1336,56 +1336,81 @@ fn root_bits(n: u32, cube: bool) -> u32 {
     low as u32
 }
 
+/// SHA-256's constants: root bits of the first `N` primes. Made by the compiler.
+const fn roots<const N: usize>(cube: bool) -> [u32; N] {
+    let (mut out, mut found, mut n) = ([0; N], 0, 2);
+    while found < N {
+        let mut d = 2;
+        while d * d <= n && n % d != 0 {
+            d += 1;
+        }
+        if d * d > n {
+            out[found] = root_bits(n, cube);
+            found += 1;
+        }
+        n += 1;
+    }
+    out
+}
+const START: [u32; 8] = roots(false);
+static ROUND: [u32; 64] = roots(true);
+
 /// SHA-256 of data given in parts, such as a file read piece by piece.
 pub struct Sha256 {
     h: [u32; 8],
-    k: [u32; 64],
-    /// The start of a block that is not complete yet.
-    part: Vec<u8>,
+    /// The start of a block that is not complete yet: `len % 64` bytes.
+    part: [u8; 64],
     len: u64,
 }
 
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sha256 {
-    pub fn new() -> Self {
-        let mut primes = (2u32..).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0));
-        let first: Vec<u32> = primes.by_ref().take(64).collect();
-        Sha256 {
-            h: core::array::from_fn(|i| root_bits(first[i], false)),
-            k: core::array::from_fn(|i| root_bits(first[i], true)),
-            part: Vec::with_capacity(64),
-            len: 0,
-        }
+    pub const fn new() -> Self {
+        Sha256 { h: START, part: [0; 64], len: 0 }
     }
 
     pub fn add(&mut self, mut data: &[u8]) {
+        let have = (self.len % 64) as usize;
         self.len += data.len() as u64;
-        if !self.part.is_empty() {
-            let take = (64 - self.part.len()).min(data.len());
-            self.part.extend_from_slice(&data[..take]);
+        if have > 0 {
+            let take = (64 - have).min(data.len());
+            self.part[have..have + take].copy_from_slice(&data[..take]);
             data = &data[take..];
-            if self.part.len() < 64 {
+            if have + take < 64 {
                 return;
             }
-            let block = core::mem::take(&mut self.part);
+            let block = self.part;
             self.block(&block);
-            self.part = block;
-            self.part.clear();
         }
-        let whole = data.len() / 64 * 64;
-        data[..whole].chunks_exact(64).for_each(|b| self.block(b));
-        self.part.extend_from_slice(&data[whole..]);
+        let blocks = data.chunks_exact(64);
+        let rest = blocks.remainder();
+        blocks.for_each(|b| self.block(b));
+        self.part[..rest.len()].copy_from_slice(rest);
     }
 
     /// The sum in hexadecimal, as sha256sum prints it.
-    pub fn finish(mut self) -> String {
-        let mut tail = core::mem::take(&mut self.part);
-        tail.push(0x80);
-        while tail.len() % 64 != 56 {
-            tail.push(0);
-        }
-        tail.extend_from_slice(&(self.len * 8).to_be_bytes());
-        tail.chunks_exact(64).for_each(|b| self.block(b));
-        self.h.iter().map(|v| format!("{v:08x}")).collect()
+    pub fn finish(self) -> String {
+        self.digest().iter().map(|v| format!("{v:02x}")).collect()
+    }
+
+    /// The sum as bytes.
+    pub fn digest(mut self) -> [u8; 32] {
+        let bits = (self.len * 8).to_be_bytes();
+        let have = (self.len % 64) as usize;
+        let mut tail = [0; 128];
+        tail[..have].copy_from_slice(&self.part[..have]);
+        tail[have] = 0x80;
+        let end = if have < 56 { 64 } else { 128 };
+        tail[end - 8..end].copy_from_slice(&bits);
+        tail[..end].chunks_exact(64).for_each(|b| self.block(b));
+        let mut out = [0; 32];
+        out.chunks_exact_mut(4).zip(self.h).for_each(|(o, v)| o.copy_from_slice(&v.to_be_bytes()));
+        out
     }
 
     fn block(&mut self, block: &[u8]) {
@@ -1405,7 +1430,7 @@ impl Sha256 {
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let choice = e & f ^ !e & g;
-            let t1 = h.wrapping_add(s1).wrapping_add(choice).wrapping_add(self.k[i]).wrapping_add(w[i]);
+            let t1 = h.wrapping_add(s1).wrapping_add(choice).wrapping_add(ROUND[i]).wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let most = a & b ^ a & c ^ b & c;
             (h, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(s0).wrapping_add(most));

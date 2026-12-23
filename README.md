@@ -7,6 +7,7 @@
 <b><a href="#architecture">Architecture</a></b> ·
 <b><a href="#benchmarks-ironmind-against-linux">Benchmarks</a></b> ·
 <b><a href="docs/models.md">Language models</a></b> ·
+<b><a href="docs/teams.md">Teams</a></b> ·
 <b><a href="docs/windows.md">Windows programs</a></b> ·
 <b><a href="docs/arabic.md">العربية</a></b> ·
 <b><a href="#next-steps">Roadmap</a></b> ·
@@ -19,7 +20,7 @@
 <img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
 <img src="https://img.shields.io/badge/boots-UEFI%20x86--64-3FE0F0?style=flat-square" alt="Boots on UEFI x86-64">
 <img src="https://img.shields.io/badge/LLM-0.5%20s%20load%20%C2%B7%2029%20tok%2Fs-A48BFF?style=flat-square" alt="Language model: 0.5 s to load, 29 tokens per second">
-<img src="https://img.shields.io/badge/tests-boots%20%2B%2031%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 31 system checks">
+<img src="https://img.shields.io/badge/tests-boots%20%2B%2062%20system%20checks-3CC8B4?style=flat-square" alt="Tests: boots and passes 62 system checks">
 <img src="https://img.shields.io/badge/version-0.6-8D93A8?style=flat-square" alt="Version 0.6">
 <img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-8D93A8?style=flat-square" alt="License: MIT or Apache 2.0">
 <img src="https://img.shields.io/badge/roadmap-6%20of%2012%20done-F2C14E?style=flat-square" alt="Roadmap: 6 of 12 steps done">
@@ -30,20 +31,46 @@
 ![The IronMind desktop: glossy 3D spheres in orange, blue, violet and white floating in soft light over a dark gradient, the clock, the reactor-style system core, a card for a finished job, and the dock](screenshots/desktop.png)
 
 > [!IMPORTANT]
-> **IronMind is young.** It boots, runs its desktop, trains networks, chats with a language model and runs simple Windows programs, all on its own kernel. It has only been tested in virtual machines (QEMU, with and without KVM). It has no network yet. Do not install it on a PC you depend on.
+> **IronMind is young.** It boots, runs its desktop, trains networks, chats with a language model and runs simple Windows programs, all on its own kernel. It has only been tested in virtual machines (QEMU, with and without KVM). Do not install it on a PC you depend on.
 
-IronMind boots from UEFI straight into its own kernel, with no Linux or Windows underneath. Everything above the firmware is about 25,000 lines of Rust written for it: the scheduler, memory, drivers, file system, shell, desktop and a language-model engine. Every AI job gets its own memory budget and a place in the queue. Native programs run walled off in the processor's user mode. Untrusted apps run as WebAssembly by default.
+IronMind boots from UEFI straight into its own kernel, with no Linux or Windows underneath. Everything above the firmware is about 33,000 lines of Rust written for it: the scheduler, memory, drivers, file system, shell, desktop and a language-model engine. Every AI job gets its own memory budget and a place in the queue. Native programs run walled off in the processor's user mode. Untrusted apps run as WebAssembly by default.
 
 *Why the name:* iron is what rust is made of, and the mind is the AI it runs. The logo is an iron core with a signal running through it. The crates are still called `rustos`.
 
-## Two ways to try it
+## Three ways to try it
 
 | | How | You get |
 |---|---|---|
 | **In a window** | `wsl -e bash -l ./run.sh` from Windows, or `./run.sh` on Linux | IronMind in QEMU, with the desktop and sound, at 1920 by 1080; `SCREEN=2560x1440 ./run.sh` for another size |
 | **In the browser** | `wsl -e bash -l ./demo.sh [folder with .gguf models]` and open <http://localhost:8080/vnc.html?autoconnect=1&resize=scale> | QEMU and noVNC in Docker, with KVM when the computer has it |
+| **As a team** | `./swarm.sh 4`, or `./swarm.sh 4 desktop` | Several light machines that find each other and share work |
 
 Every step, the disk tool and the tests are in **[Getting started](docs/getting-started.md)**.
+
+## Many machines, one team
+
+The same source builds two systems: the full desktop, and a **node** without one. Machines with the same key find each other by themselves and work as agents:
+
+<p align="center"><img src="diagrams/team.svg" alt="A team: a desktop sends commands to three nodes, encrypted, and all machines greet each other every second; one node has a language model and answers for all" width="900"></p>
+
+```
+ironmind> tell all run train --mem 8M --wait
+iron-4d02: done: loss 0.047, 255/256 correct, 3586 ms
+iron-4d03: done: loss 0.047, 255/256 correct, 3592 ms
+```
+
+| | Desktop | Node |
+|---|---|---|
+| The whole system, one file | 4.1 MB | **2.8 MB** |
+| Memory it boots with | 512 MB | **96 MB** |
+| Needs a disk | no, but keeps files with one | no |
+| For | working at the screen | working for the others |
+
+`tell any` picks the machine with the most time, `ask` goes to one that has a language model loaded, and the desktop shows them all live. Commands travel encrypted and run as `guest`. With 12 machines in QEMU, a command on the other 11 answers in about 0.1 s.
+
+![The desktop with a team of machines: each one's name and load under the clock, and the number of agents in the top bar](screenshots/14-team.png)
+
+How it works, and what it does not protect against, is in **[Teams of machines](docs/teams.md)**.
 
 ## How it compares
 
@@ -74,6 +101,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 <tr><td width="50%">
 
 **For AI work**
+- Several machines work as one team: `tell all run train` trains on all of them at once
 - Chat with GGUF models (Qwen2 and Qwen2.5) in a window or the shell, with answers that appear as they are written
 - Train neural networks and watch them learn in Neural Lab
 - `run bench`: AI and security speed tests, the same code as on Linux
@@ -97,7 +125,7 @@ IronMind ties Linux on language models within this laptop's noise, and matches o
 - A reactor-style system core with live gauges, glass windows, a dock, a launcher, notifications and window snapping
 - Drawn at the screen's own resolution, up to 4K; a status update redraws in about 1.6 ms
 - Terminal, Files, Editor, Monitor, Calculator, Clock and Music
-- A shell with 128 commands, pipes, scripts and Tab completion
+- A shell with 130 commands, pipes, scripts and Tab completion
 
 </td><td>
 
@@ -130,12 +158,14 @@ IronMind is a single-address-space kernel with one deliberate exception: native 
 
 | Part | Lines of Rust | What it does |
 |---|---|---|
-| `kernel/` | 5,500 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers |
-| `ui/` | 6,400 | Drawing, fonts, windows, every desktop app, Arabic shaping |
-| `sh/` | 6,400 | The shell language and its 128 commands |
-| `llm/` | 3,800 | GGUF files, tokenizer, transformer, AVX2 assembly |
-| `fs/` | 1,500 | Crash-safe file system with checksums and rights |
-| `ai/`, `wasm/`, `pe/`, `bench/` | 1,800 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
+| `kernel/` | 9,200 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers, network |
+| `ui/` | 6,900 | Drawing, fonts, windows, every desktop app, Arabic shaping |
+| `sh/` | 6,500 | The shell language and its 130 commands |
+| `team/` | 460 | How machines find and trust each other: greetings, encryption |
+| `llm/` | 4,300 | GGUF files, tokenizer, transformer, AVX2 assembly |
+| `fs/` | 1,600 | Crash-safe file system with checksums and rights |
+| `ai/`, `wasm/`, `pe/`, `bench/` | 2,200 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
+| `rt/`, `programs/` | 1,900 | The programs that run in user mode, and what they are built on |
 
 ### From power on to the desktop
 
@@ -151,8 +181,8 @@ Every core runs tasks from one shared table; a core picks the next ready task th
 
 | Region | Who uses it | Limit |
 |---|---|---|
-| Kernel heap | Drivers, file system, scheduler, the desktop's four screen buffers | 1/64 of the PC's memory (32 to 256 MB), plus the screen buffers |
-| Session arenas | Each shell, so a crash restarts only that shell | 2 shells, each 1/32 of the PC's memory (48 to 512 MB) |
+| Kernel heap | Drivers, file system, scheduler, the desktop's four screen buffers | 1/64 of the PC's memory (32 to 256 MB, from 8 in a node), plus the screen buffers |
+| Session arenas | Each shell, so a crash restarts only that shell | 3 shells, 2 in a node, each 1/32 of the PC's memory (48 to 512 MB, from 6 in a node) |
 | AI job pool | One arena per job, opened at its budget and closed in one step when it ends | Everything else, from up to 8 separate blocks of free memory |
 | Model weights | Allocated inside the chat job's arena, in 1 GB pages | Counted in its budget |
 
@@ -160,9 +190,10 @@ Nothing is sized for one machine: IronMind reads the firmware's memory map at bo
 
 | PC memory | Kernel heap | Each shell | AI job pool | Largest single job | Jobs at once |
 |---|---|---|---|---|---|
-| 1 GB | 47 MB | 48 MB | 817 MB | 791 MB | 25 |
-| 2 GB | 47 MB | 62 MB | 1813 MB | 1786 MB | 56 |
-| 4 GB | 78 MB | 126 MB | 3705 MB, across several blocks | 1627 MB | 56 |
+| 512 MB | 47 MB | 48 MB | 256 MB | 232 MB | 8 |
+| 1 GB | 47 MB | 48 MB | 768 MB | 744 MB | 24 |
+| 2 GB | 47 MB | 62 MB | 1749 MB | 1725 MB | 54 |
+| 4 GB | 78 MB | 126 MB | 3578 MB, across several blocks | 1501 MB | 56 |
 
 Jobs that may run at once grow with the pool too: one per 32 MB, from 8 to 56. The task, job and program tables are sized from that number at boot.
 
@@ -376,7 +407,8 @@ Earlier rounds, all still in place:
 |---|---|
 | [Getting started](docs/getting-started.md) | Run it, the Docker demo, the disk tool, the tests, requirements |
 | [Language models](docs/models.md) | Copying a model to the disk, chatting, KVM, pinning a model |
-| [The shell, users and file rights](docs/shell.md) | The 128 commands, the shell language, users, `chmod` |
+| [The shell, users and file rights](docs/shell.md) | The 130 commands, the shell language, users, `chmod` |
+| [Teams of machines](docs/teams.md) | Several machines working together, the light build, safety |
 | [Windows programs](docs/windows.md) | Running `.exe` files, how they are walled off, what is missing |
 | [العربية](docs/arabic.md) | Arabic letters, right to left, the Arabic keyboard and calendar |
 
@@ -389,6 +421,7 @@ Earlier rounds, all still in place:
 | `llm/` | Language models: GGUF files, tokenizer, transformer. No hardware access |
 | `fs/` | File system. The design is described at the top of `src/lib.rs` |
 | `sh/` | The shell and its commands. No hardware access, so it also runs on Linux |
+| `team/` | How machines find and trust each other. No hardware access |
 | `ui/` | Drawing, windows, apps. No hardware access |
 | `pe/` | Reads and lays out Windows programs. No hardware access |
 | `wasm/` | The WebAssembly app runner |
@@ -421,6 +454,7 @@ Each step needs the one before:
 - [x] **Programs:** every job is a program in user mode: `train`, `infer`, `bench`, `chat`, `hog` and `spin`, on system calls from the `rt` crate. A program can share its work with the other cores, which visit it in ring 3 on their own stacks; a part that runs over 10 s, faults or calls the kernel ends the job.
 - [x] **More Windows:** thread-local storage, heap, virtual memory and files, then the C runtime: a user-mode stand-in for ucrtbase, vcruntime140 and msvcrt that IronMind lays out beside every Windows program, and the 47 kernel32 functions MSVC's static C runtime needs. C programs built by MSVC with `/MD` and `/MT` pass the tests. Next: exceptions, and a MinGW-built test.
 - [x] **Network:** a virtio driver for virtual machines, TCP/IP (smoltcp), DHCP, DNS, and HTTP downloads with `get`. Next: HTTPS.
+- [x] **Teams:** machines find each other, run commands for each other and answer each other's questions. Next: copying files between them, and jobs that span several machines.
 - [ ] **Packages:** install, update and remove programs, like `pacman`.
 - [x] **Tasks on all processor cores:** jobs, shell sessions and user-mode programs run on every core, each core with its own timer, TSS and idle task, and spinlocks in place of turning interrupts off. Measured in QEMU (TCG, 4 cores): two `run spin` jobs each get 1.00 of a core, from the CPU column of `ps` against `uptime` over 6 seconds (with 1 core: 0.31 each, the desktop takes the rest). The math helpers now work only on cores that have no task.
 - [ ] **Real PCs:** partitions, HD Audio, an installer, and more of USB (keyboards and mice work already; hubs, hot-plug and USB disks do not yet).

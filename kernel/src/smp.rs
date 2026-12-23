@@ -6,7 +6,7 @@
 //! shares it never waits long for a helper that got a task of its own.
 
 use crate::{cpu, interrupts, sched, user};
-use alloc::alloc::{alloc, Layout};
+use alloc::alloc::{alloc, dealloc, Layout};
 use core::arch::{asm, global_asm};
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -23,7 +23,8 @@ const SPIN_US: u64 = 5000;
 static HELPERS: AtomicU32 = AtomicU32::new(0);
 /// Helpers that started in time, once start-up is over.
 static STARTED: AtomicU32 = AtomicU32::new(0);
-static STACKS: AtomicUsize = AtomicUsize::new(0);
+/// The end of each helper's stack.
+static STACKS: [AtomicUsize; MAX_HELPERS] = [const { AtomicUsize::new(0) }; MAX_HELPERS];
 /// The scheduler is ready: helpers may start their timers and run tasks.
 static JOIN: AtomicBool = AtomicBool::new(false);
 
@@ -41,16 +42,14 @@ rustos_helper_entry:
     hlt
     jmp 2b
 3:
-    inc eax
-    mov ecx, eax
-    imul rax, rax, {stack}
-    add rax, qword ptr [rip + {stacks}]
-    lea rsp, [rax - 32]
+    lea ecx, [rax + 1]
+    lea rdx, [rip + {stacks}]
+    mov rsp, qword ptr [rdx + rax * 8]
+    sub rsp, 32
     call {main}
 "#,
     count = sym HELPERS,
     max = const MAX_HELPERS,
-    stack = const STACK,
     stacks = sym STACKS,
     main = sym helper,
 );
@@ -82,11 +81,15 @@ pub fn start(page: Option<usize>) -> u32 {
     if cr3 >> 32 != 0 || gdt[6..] != [0; 4] {
         return 0;
     }
-    let stacks = unsafe { alloc(Layout::from_size_align_unchecked(MAX_HELPERS * STACK, 4096)) };
-    if stacks.is_null() {
-        return 0;
+    let layout = unsafe { Layout::from_size_align_unchecked(STACK, 4096) };
+    // One for each core there could be. Those that no core takes are freed below.
+    for end in &STACKS {
+        let stack = unsafe { alloc(layout) };
+        if stack.is_null() {
+            return 0;
+        }
+        end.store(stack as usize + STACK, SeqCst);
     }
-    STACKS.store(stacks as usize, SeqCst);
 
     // The first steps of a core, from 16-bit to 64-bit mode with the settings of
     // this core. Data follows at offset 0x80: the GDT pointer, then the target.
@@ -146,7 +149,10 @@ pub fn start(page: Option<usize>) -> u32 {
         seen = now;
     }
     // Late ones see that the list is closed.
-    HELPERS.fetch_add(MAX_HELPERS as u32, SeqCst);
+    let taken = HELPERS.fetch_add(MAX_HELPERS as u32, SeqCst) as usize;
+    for end in STACKS.iter().skip(taken) {
+        unsafe { dealloc((end.load(SeqCst) - STACK) as *mut u8, layout) };
+    }
     let count = seen.min(MAX_HELPERS as u32);
     STARTED.store(count, SeqCst);
     if count > 0 {

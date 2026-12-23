@@ -207,6 +207,10 @@ impl Shell {
         self.vars.insert("UID".into(), uid.to_string());
     }
 
+    pub fn set_host(&mut self, name: &str) {
+        self.vars.insert("HOSTNAME".into(), name.into());
+    }
+
     pub fn folder(&self) -> &str {
         &self.folder
     }

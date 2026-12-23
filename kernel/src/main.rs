@@ -2,6 +2,8 @@
 
 #![no_std]
 #![no_main]
+// Some of what the desktop shows is unused in a node.
+#![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
 extern crate alloc;
 
@@ -9,6 +11,7 @@ mod apps;
 mod chat;
 mod console;
 mod cpu;
+#[cfg(feature = "desktop")]
 mod desktop;
 mod input;
 mod interrupts;
@@ -21,8 +24,10 @@ mod sched;
 mod session;
 mod shell;
 mod smp;
+#[cfg(feature = "desktop")]
 mod sound;
 mod storage;
+mod team;
 mod usb;
 mod user;
 mod users;
@@ -38,6 +43,8 @@ use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 #[entry]
 fn main() -> Status {
     let screen = find_screen();
+    let mut team_file = [0; 256];
+    let team_file = read_team_file(&mut team_file);
     let map = unsafe { boot::exit_boot_services(None) };
     cpu::irq_off();
     cpu::set_core(0);
@@ -45,7 +52,7 @@ fn main() -> Status {
     console::init(screen);
     println!("IronMind 0.6");
     // The desktop keeps four full-screen pixel buffers.
-    let graphics = screen.map_or(0, |s| 4 * 4 * s.width * s.height);
+    let graphics = if cfg!(feature = "desktop") { screen.map_or(0, |s| 4 * 4 * s.width * s.height) } else { 0 };
     memory::init(&map, graphics);
     let low_page = smp::find_page(&map);
     core::mem::forget(map); // its memory belonged to the firmware
@@ -55,9 +62,13 @@ fn main() -> Status {
     input::init();
     let helpers = smp::start(low_page);
     user::init(helpers as usize + 1);
-    sched::init(screen.map(|_| desktop::task as extern "C" fn() -> !));
+    #[cfg(feature = "desktop")]
+    let desktop = screen.map(|_| desktop::task as extern "C" fn() -> !);
+    #[cfg(not(feature = "desktop"))]
+    let desktop = None;
+    sched::init(desktop, team::task);
     sched::start_sessions(session::task);
-    session::set_boot_clock(desktop::read_clock());
+    session::set_boot_clock(cpu::read_clock());
     println!(
         "{} MB for AI jobs, {} processor cores, {} vector math, {} MHz clock",
         memory::pool_usage().size >> 20,
@@ -83,6 +94,7 @@ fn main() -> Status {
         Err(e) => println!("usb: {e}"),
     }
     users::setup();
+    team::start(team_file);
     if users::start_user() != fs::ROOT {
         println!("shells start as guest: su <user> to sign in");
     }
@@ -96,6 +108,19 @@ fn main() -> Status {
 const MAX_SCREEN: (usize, usize) = (3840, 2160);
 /// Firmware that starts below this is asked for its largest mode instead.
 const LOW_SCREEN: (usize, usize) = (1280, 720);
+
+/// team.txt next to the kernel on the boot drive: a team key, and on the next line
+/// a name for this machine if it should have one. So machines need no disk.
+fn read_team_file(into: &mut [u8; 256]) -> &str {
+    use uefi::proto::media::file::{File, FileAttribute, FileMode};
+    let read = |into: &mut [u8]| {
+        let mut drive = boot::get_image_file_system(boot::image_handle()).ok()?;
+        let file = drive.open_volume().ok()?.open(uefi::cstr16!("team.txt"), FileMode::Read, FileAttribute::empty()).ok()?;
+        file.into_regular_file()?.read(into).ok()
+    };
+    let len = read(into).unwrap_or(0);
+    core::str::from_utf8(&into[..len]).unwrap_or("")
+}
 
 fn find_screen() -> Option<Framebuffer> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>().ok()?;

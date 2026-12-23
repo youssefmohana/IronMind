@@ -240,3 +240,57 @@ pub fn flush_tlb() {
         }
     }
 }
+
+/// Seconds since the start of 1970 from the battery-backed clock.
+pub fn read_clock() -> u64 {
+    let reg = |r: u8| {
+        outb(0x70, r);
+        inb(0x71)
+    };
+    let read = || {
+        // Wait for a running update to end. Gives up if there is no clock.
+        for _ in 0..1_000_000 {
+            if reg(0x0A) & 0x80 == 0 {
+                break;
+            }
+        }
+        [9, 8, 7, 4, 2, 0].map(reg)
+    };
+    let mut t = read();
+    for _ in 0..10 {
+        let again = read();
+        if t == again {
+            break;
+        }
+        t = again;
+    }
+    let mode = reg(0x0B);
+    let number = |v: u8| if mode & 4 == 0 { (v & 15) + (v >> 4) * 10 } else { v } as u64;
+    let [year, month, day, hour, minute, second] = t;
+    let (mut h, pm) = (number(hour & 0x7F), hour & 0x80 != 0);
+    if mode & 2 == 0 {
+        h = h % 12 + if pm { 12 } else { 0 };
+    }
+    let of_day = h % 24 * 3600 + number(minute) % 60 * 60 + number(second) % 60;
+    sh::time::seconds(2000 + number(year) % 100, number(month).clamp(1, 12), number(day).clamp(1, 31), of_day)
+}
+
+/// 32 bytes that nobody can guess: from the processor's own generator where it has
+/// one, mixed with the uneven time that reading the clock takes.
+pub fn random() -> [u8; 32] {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let mut sum = sh::Sha256::new();
+    sum.add(&CALLS.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    if cpuid(1)[2] >> 30 & 1 == 1 {
+        for _ in 0..8 {
+            let word: u64;
+            // Leaves 0 in the register if it has run dry.
+            unsafe { asm!("rdrand {}", out(reg) word) };
+            sum.add(&word.to_le_bytes());
+        }
+    }
+    for _ in 0..64 {
+        sum.add(&tsc().to_le_bytes());
+    }
+    sum.digest()
+}
