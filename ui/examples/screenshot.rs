@@ -3,14 +3,16 @@
 //! Usage: cargo run -p ui --example screenshot -- out.ppm [step ...]
 //! A step is `x,y` for a click there, `type:text` to type text and press Enter,
 //! `key:name` for a key such as tab, up or ctrl+c, `note:text` for a system
-//! message, or `chat` for a conversation.
+//! message, `team:n` for a team of n machines, or `chat` for a conversation.
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use ui::{Chat, ChatState, Desktop, Event, FileRow, JobRow, Key, Score, Scores, ShellState, Stats, System, Training};
+use ui::{AgentRow, Chat, ChatState, Desktop, Event, FileRow, JobRow, Key, Score, Scores, ShellState, Stats, System, Training};
 
 /// System messages waiting for the desktop, from `note:` steps.
 static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// How many machines the team has, from a `team:` step.
+static TEAM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Files in memory. Folders are `None`.
 struct Disk {
@@ -151,6 +153,16 @@ impl System for Host {
             row(4, "spin", "running", 0, 16, 15200),
             row(5, "train", "running", 196, 8, 1240),
         ]
+    }
+    fn team(&self) -> Vec<AgentRow> {
+        let row = |i: usize| AgentRow {
+            name: format!("iron-4d{:02}", i + 1),
+            cores: 8,
+            load: (37 * i * i % 101) as u8,
+            busy: i % 3 == 1,
+            thinks: i % 4 == 0,
+        };
+        (0..TEAM.load(std::sync::atomic::Ordering::Relaxed)).map(row).collect()
     }
     fn stats(&self) -> Stats {
         let t = self.ticks.get() + 25;
@@ -316,6 +328,9 @@ fn main() {
         } else if let Some(text) = step.strip_prefix("note:") {
             // A system message, such as "[job 5] done hello.exe exited with 0".
             MESSAGES.lock().unwrap().push(text.into());
+            d.refresh();
+        } else if let Some(n) = step.strip_prefix("team:") {
+            TEAM.store(n.parse().expect("team:n"), std::sync::atomic::Ordering::Relaxed);
             d.refresh();
         } else if step == "lang:ar" {
             ui::arabic::set(true);

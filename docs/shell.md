@@ -6,7 +6,7 @@ One shell runs in the Terminal window and on the serial port. The kernel checks 
 
 ## The shell
 
-The Terminal window and the serial port run the same shell, written in Rust for IronMind. It has 116 commands and the shell language most scripts use:
+The Terminal window and the serial port run the same shell, written in Rust for IronMind. It has 130 commands and the shell language most scripts use:
 
 - **Files:** `ls` (with `-l`, `-a`, `-R`, `-h`, `-t`, `-S`), `cd`, `pwd`, `cat`, `cp`, `mv`, `rm -r`, `mkdir -p`, `touch`, `tree`, `find`, `du`, `df`, `stat`, `less`.
 - **Text:** `grep` (with regular expressions and `-i -v -n -c -r -o -w -E -A -B -C`), `sed`, `sort` (with keys), `uniq`, `cut`, `tr`, `head`, `tail`, `wc`, `diff`, `paste`, `column`, `xargs`, `base64`, `sha256sum`, `hexdump`, `bc`, and more.
@@ -14,6 +14,7 @@ The Terminal window and the serial port run the same shell, written in Rust for 
 - **Language:** pipes, `>`, `>>`, `<`, `2>&1`, `&&`, `||`, `;`, variables, `$(...)`, `$((...))`, quotes, `*` and `?` and `[...]` in file names, `if`, `for`, `while`, `until`, functions, `alias`, `source`, and `!!` for the last command.
 - **Typing:** colors, Tab completion of commands and paths, suggestions from history (Right arrow takes them), Up and Down for history, Ctrl+C stops a command, Ctrl+L clears, Ctrl+A, E, U, K and W edit the line, Page Up and the mouse wheel scroll.
 - **Users:** `su`, `passwd`, `useradd`, `userdel`, `users`, `whoami`, `id`, `chmod`, `chown`.
+- **Teams:** `team`, `tell`; see [Teams of machines](teams.md).
 - **IronMind:** `run`, `chat`, `ask`, `app`, `edit <file>` (opens Editor), `open <app>`.
 
 `help` lists every command, `help <command>` explains one. Each shell has its own memory: a mistake in a command restarts only that shell, and the system keeps running.

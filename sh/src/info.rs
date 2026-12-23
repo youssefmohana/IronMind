@@ -108,6 +108,8 @@ pub const COMMANDS: &[Command] = &[
     c("nproc", 2, "", "number of processor cores", nproc),
     system("cpu", 2, "", "show processor features"),
     system("net", 2, "", "show the network, getting an address first"),
+    system("team", 2, "[new | join <key> [name] | name <name> | key | leave]", "list the machines of the team, or start, join or leave one (root only)"),
+    system("tell", 2, "<name | any | all> <command>", "run a command on other machines of the team; any takes the one with the most time"),
     system("get", 2, "<http://...> [file]", "download a file over the network"),
     system("lspci", 2, "", "list devices"),
     system("lsusb", 2, "", "list USB keyboards and mice"),
@@ -118,10 +120,10 @@ pub const COMMANDS: &[Command] = &[
     system("reboot", 2, "", "restart"),
     system("shutdown", 2, "", "switch off"),
     system("poweroff", 2, "", "the same as shutdown"),
-    system("run", 3, "train | infer | bench [n] | hog | spin [--mem 16M] [--prio low|normal|high]", "queue an AI job"),
+    system("run", 3, "train | infer | bench [n] | hog | spin [--mem 16M] [--prio low|normal|high] [--wait]", "queue an AI job, with --wait show its result"),
     system("chat", 3, "[model.gguf] [--seed n]", "load a language model, by default the first in /models; a seed repeats answers"),
     system("app", 3, "<file.wasm | hello> [args] [--mem 16M]", "run a WebAssembly app from /apps"),
-    system("ask", 3, "<question>", "ask the loaded model"),
+    system("ask", 3, "<question>", "ask the loaded model, or one that another machine of the team has loaded"),
     system("agents", 3, "<1 to 8>", "several agents ask the loaded model at once, a benchmark and test"),
     system("su", 2, "[user]", "become another user, exit to come back"),
     system("passwd", 2, "[user]", "set a password"),
@@ -480,15 +482,21 @@ const VERSION: &str = "0.6";
 
 fn uname(run: &mut Run, args: &[String]) -> Res {
     let o = run.options(args, "asnrmvo")?;
-    let parts = [('s', "IronMind"), ('n', "ironmind"), ('r', VERSION), ('m', "x86_64")];
+    let host = host(run);
+    let parts = [('s', "IronMind"), ('n', host.as_str()), ('r', VERSION), ('m', "x86_64")];
     let shown: Vec<&str> =
         parts.iter().filter(|(c, _)| o.has('a') || o.has(*c) || args.len() == 1 && *c == 's').map(|p| p.1).collect();
     say!(run, "{}", if shown.is_empty() { "IronMind".into() } else { shown.join(" ") });
     Ok(0)
 }
 
+/// This computer's name: that in its team, if it is in one.
+fn host(run: &Run) -> String {
+    run.sh.vars.get("HOSTNAME").cloned().unwrap_or_else(|| "ironmind".into())
+}
+
 fn hostname(run: &mut Run, _: &[String]) -> Res {
-    say!(run, "ironmind");
+    say!(run, "{}", host(run));
     Ok(0)
 }
 fn whoami(run: &mut Run, _: &[String]) -> Res {
@@ -564,7 +572,7 @@ fn neofetch(run: &mut Run, _: &[String]) -> Res {
         // From orange to purple.
         let code = format!("38;5;{}", [214, 214, 208, 208, 202, 202, 203, 204, 205, 170, 135, 99][i]);
         let side = match i {
-            0 => format!("{}@{}", run.tint("1;36", "root"), run.tint("1;36", "ironmind")),
+            0 => format!("{}@{}", run.tint("1;36", "root"), run.tint("1;36", &host(run))),
             1 => "-----------".into(),
             11 => (0..8).map(|c| run.tint(&format!("4{c}"), "  ")).collect(),
             i => rows.get(i - 2).map_or(String::new(), |(name, value)| format!("{}: {value}", run.tint("1;33", name))),

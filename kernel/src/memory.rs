@@ -22,12 +22,15 @@ const MB: usize = 1 << 20;
 /// shortcut: blocks past the 8 largest stay unused, raise it if a PC's map is that broken up.
 const MAX_POOLS: usize = 8;
 /// Blocks smaller than this are not worth a pool of their own.
-const MIN_POOL: usize = 16 * MB;
+const MIN_POOL: usize = if cfg!(feature = "desktop") { 16 * MB } else { 4 * MB };
 /// Memory of each shell session, apart from the kernel and the AI jobs. Set at boot.
 static SESSION_HEAP: AtomicUsize = AtomicUsize::new(0);
 /// Jobs that may run at once: one per 32 MB of the AI pool. Set at boot.
 static MAX_JOBS: AtomicUsize = AtomicUsize::new(0);
 const JOB_SHARE: usize = 32 * MB;
+/// A node, IronMind without the desktop, makes do with less.
+const LEAST_KERNEL: usize = if cfg!(feature = "desktop") { 32 * MB } else { 8 * MB };
+const LEAST_SESSION: usize = if cfg!(feature = "desktop") { 48 * MB } else { 6 * MB };
 const MIN_JOBS: usize = 8;
 /// The scheduler wakes waiting tasks through a 64-bit mask, see `sched::Mutex`.
 pub const MOST_JOBS: usize = 56;
@@ -144,8 +147,8 @@ pub fn init(map: &MemoryMapOwned, graphics: usize) {
             blocks[i] = block;
         }
     }
-    let kernel = share(total, 64, 32 * MB, 256 * MB) + graphics.next_multiple_of(PAGE);
-    let session = share(total, 32, 48 * MB, 512 * MB);
+    let kernel = share(total, 64, LEAST_KERNEL, 256 * MB) + graphics.next_multiple_of(PAGE);
+    let session = share(total, 32, LEAST_SESSION, 512 * MB);
     SESSION_HEAP.store(session, Ordering::Relaxed);
     let (start, size) = blocks[0];
     let own = kernel + SESSIONS * session;

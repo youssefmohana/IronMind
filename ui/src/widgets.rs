@@ -149,6 +149,49 @@ pub fn draw_clock(ui: &mut Ui, r: Rect, time: u64) {
     c.text(r.x + 18, y, tr("All systems online"), theme::TEAL, Font::Small);
 }
 
+/// Machines shown at once; the rest is counted.
+const MACHINES: usize = 8;
+const MACHINE_H: i32 = 26;
+
+/// Where the team goes: under the clock.
+pub fn team_area(w: i32, h: i32, top: i32) -> Option<Rect> {
+    let clock = clock_area(w, h, top)?;
+    Some(Rect::new(clock.x, clock.bottom() + 24, 300, 24 + (MACHINES as i32 + 1) * MACHINE_H))
+}
+
+/// The machines of the team with how busy each is, on the wallpaper.
+pub fn draw_team(ui: &mut Ui, r: Rect, team: &[crate::AgentRow]) {
+    if team.is_empty() {
+        return;
+    }
+    let c = &mut ui.canvas;
+    c.text(r.x + 1, r.y + 1, tr("Team"), 0x000000, Font::Bold);
+    c.text(r.x, r.y, tr("Team"), theme::CYAN, Font::Bold);
+    for (i, m) in team.iter().take(MACHINES).enumerate() {
+        let y = r.y + 24 + i as i32 * MACHINE_H;
+        let color = if m.busy { theme::ACCENT } else { theme::TEAL };
+        c.disc((r.x + 6) * 16, (y + 8) * 16, 4 * 16, color);
+        if m.thinks {
+            // A halo around machines with a language model.
+            c.ring(r.x + 6, y + 8, 6, 8, 0, 3600, (theme::VIOLET, theme::VIOLET), 220);
+        }
+        let name = Font::Small.fit(&m.name, 118);
+        c.text(r.x + 21, y + 1, &name, 0x000000, Font::Small);
+        c.text(r.x + 20, y, &name, if i == 0 { 0xFFFFFF } else { theme::TEXT }, Font::Small);
+        let bar = Rect::new(r.x + 145, y + 6, 90, 5);
+        c.round_tint(bar, 2, 0xFFFFFF, 34);
+        let used = bar.w * m.load.min(100) as i32 / 100;
+        if used > 0 {
+            c.round(Rect::new(bar.x, bar.y, used.max(5), bar.h), 2, color);
+        }
+        c.text(bar.right() + 10, y, &format!("{}%", m.load), theme::DIM, Font::Small);
+    }
+    if team.len() > MACHINES {
+        let more = format!("+{}", team.len() - MACHINES);
+        c.text(r.x + 20, r.y + 24 + MACHINES as i32 * MACHINE_H, &more, theme::DIM, Font::Small);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

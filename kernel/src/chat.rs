@@ -89,7 +89,20 @@ pub fn start(path: &str, seed: Option<u64>) -> Result<(u32, usize), &'static str
     Ok((id, mem))
 }
 
-fn active() -> bool {
+/// The model that waits for questions, or nothing.
+pub fn ready_model() -> String {
+    if !active() {
+        return String::new();
+    }
+    CHAT.with(|c| match c.view.state {
+        ChatState::Ready | ChatState::Reading(_) | ChatState::Writing => Text::new(format_args!("{}", c.view.model())),
+        _ => Text::EMPTY,
+    })
+    .as_str()
+    .into()
+}
+
+pub fn active() -> bool {
     let job = CHAT.with(|c| c.view.job);
     job != 0 && sched::is_active(job)
 }

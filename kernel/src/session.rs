@@ -1,5 +1,6 @@
 //! Shell sessions. Each runs the shell of the `sh` crate in its own task, with its
-//! own memory: one for the serial console and one for the desktop's terminal.
+//! own memory: one for the serial console, one for the desktop's terminal, and one
+//! for the commands of other machines (see `team`).
 //!
 //! A front end (a kernel task) hands a typed line to its session, then collects the
 //! output while the session runs it. Output waits in a fixed buffer, and a session
@@ -7,7 +8,7 @@
 
 use crate::cpu::{self, Global};
 use crate::sched;
-use crate::{chat, console, interrupts, memory, pci, shell, smp, storage, users};
+use crate::{chat, console, interrupts, memory, pci, shell, smp, storage, team, users};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -15,7 +16,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sh::{Facts, Item, Os, Shell};
 
 pub const SERIAL: usize = 0;
-pub const WINDOW: usize = 1;
+/// Without a desktop there is no such session.
+pub const WINDOW: usize = if cfg!(feature = "desktop") { 1 } else { usize::MAX };
+/// For other machines of the team. It runs as guest.
+pub const REMOTE: usize = if cfg!(feature = "desktop") { 2 } else { 1 };
+/// What other machines may not do here, even where a guest may.
+const NOT_REMOTE: [&str; 11] =
+    ["su", "passwd", "useradd", "userdel", "format", "reboot", "shutdown", "poweroff", "team", "tell", "dmesg"];
 const OUT: usize = 32 << 10;
 const LINE: usize = 4096;
 const NAME: usize = 256;
@@ -72,9 +79,9 @@ impl Link {
 }
 
 static LINKS: Global<[Link; sched::SESSIONS]> = Global::new([Link::EMPTY; sched::SESSIONS]);
-static STOP: [AtomicBool; sched::SESSIONS] = [AtomicBool::new(false), AtomicBool::new(false)];
+static STOP: [AtomicBool; sched::SESSIONS] = [const { AtomicBool::new(false) }; sched::SESSIONS];
 /// The session has output or finished a line.
-static NEWS: [AtomicBool; sched::SESSIONS] = [AtomicBool::new(false), AtomicBool::new(false)];
+static NEWS: [AtomicBool; sched::SESSIONS] = [const { AtomicBool::new(false) }; sched::SESSIONS];
 /// Seconds since 1970 at boot.
 static BOOT_CLOCK: AtomicU64 = AtomicU64::new(0);
 
@@ -195,6 +202,9 @@ fn tell(n: usize) {
     if n == SERIAL {
         sched::wake(sched::SHELL);
     }
+    if n == REMOTE {
+        sched::wake(sched::TEAM);
+    }
 }
 
 // ---- The session itself
@@ -233,6 +243,7 @@ pub extern "C" fn task() -> ! {
             shell.cancel();
         }
         shell.width = width;
+        shell.set_host(&team::name().unwrap_or_else(|| "ironmind".into()));
         let go = shell.line(&text, &mut os);
         let back = !go && os.users.len() > 1;
         if back {
@@ -242,7 +253,7 @@ pub extern "C" fn task() -> ! {
             os.put(format!("back to {}\n", users::name(*os.users.last().unwrap_or(&0))).as_bytes());
         } else if !go {
             shell = Shell::new(n == WINDOW);
-            os.users = Vec::from([users::start_user()]);
+            os.users = Vec::from([users::first_user(n)]);
             os.take_user(&mut shell);
         } else if core::mem::take(&mut os.switched) {
             os.take_user(&mut shell);
@@ -374,6 +385,23 @@ impl Kernel {
         Ok(String::new())
     }
 
+    /// Queue a job and return its result once it is over, for scripts and for
+    /// other machines.
+    fn run_and_wait(&mut self, args: &[String]) -> Result<String, String> {
+        let line: Vec<&str> = args.iter().map(|a| a.as_str()).filter(|a| *a != "--wait").collect();
+        let queued = shell::execute(&line.join(" "))?;
+        let id = queued.split(' ').nth(1).and_then(|w| w.parse().ok()).ok_or("the job did not start")?;
+        while sched::is_active(id) {
+            if self.interrupted() {
+                let _ = sched::kill(id);
+                return Err("stopped".into());
+            }
+            sched::sleep(2);
+        }
+        let state = sched::state(id).name();
+        Ok(format!("{state}: {}\n", sched::result(id).as_str()))
+    }
+
     /// Several agents ask the model at once; see `chat::agents`.
     fn agents(&mut self, n: Option<&String>) -> Result<String, String> {
         let n = n.and_then(|n| n.parse().ok()).ok_or("usage: agents <1 to 8>")?;
@@ -393,6 +421,15 @@ impl Kernel {
 
     /// Stream the model's answer as it comes.
     fn ask(&mut self, question: &str) -> Result<String, String> {
+        if !chat::active() && self.n != REMOTE {
+            // No model here: another machine of the team may have one.
+            if let Some(name) = team::brain() {
+                let n = self.n;
+                self.put(format!("({name} answers)\n").as_bytes());
+                team::ask(&name, question, &|| STOP[n].load(Ordering::Relaxed), &mut |bytes| self.put(bytes))?;
+                return Ok(String::new());
+            }
+        }
         chat::ask(question, false)?;
         let mut at = 0;
         let mut stopped = false;
@@ -515,9 +552,21 @@ impl Os for Kernel {
     }
     fn system(&mut self, args: &[String]) -> Option<Result<String, String>> {
         let rest = || args[1..].join(" ");
+        if self.n == REMOTE && NOT_REMOTE.contains(&args[0].as_str()) {
+            return Some(Err("only at the machine itself".into()));
+        }
         Some(match args[0].as_str() {
             "ask" => self.ask(&rest()),
             "agents" => self.agents(args.get(1)),
+            "team" => team::command(&args[1..], self.me() == fs::ROOT),
+            "tell" => match args.get(1) {
+                Some(who) if args.len() > 2 => {
+                    let n = self.n;
+                    team::tell(who, &args[2..].join(" "), &|| STOP[n].load(Ordering::Relaxed))
+                }
+                _ => Err("usage: tell <name | any | all> <command>".into()),
+            },
+            "run" | "app" if args.iter().any(|a| a == "--wait") => self.run_and_wait(args),
             "su" => self.su(args.get(1).map_or("root", |s| s.as_str())),
             "passwd" => self.passwd(args.get(1)),
             "useradd" => match args.get(1) {

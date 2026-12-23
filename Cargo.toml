@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui", "kernel", "rt", "programs"]
-default-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "ui"]
+members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "team", "ui", "kernel", "rt", "programs"]
+default-members = ["ai", "bench", "wasm", "pe", "fs", "llm", "sh", "team", "ui"]
 exclude = ["aid"]
 
 [profile.dev]
@@ -9,3 +9,9 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+# The kernel, optimized as one whole.
+[profile.kernel]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

@@ -2,3 +2,4 @@ target/
 esp/
 *.img
 __pycache__/
+node/

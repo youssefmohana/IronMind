@@ -9,20 +9,24 @@ COPY Cargo.toml Cargo.lock ./
 COPY ai ai
 COPY bench bench
 COPY wasm wasm
+COPY pe pe
+COPY team team
+COPY rt rt
+COPY programs programs
 COPY fs fs
 COPY llm llm
 COPY sh sh
 COPY ui ui
 COPY kernel kernel
 ENV CARGO_TARGET_DIR=/target
-RUN cargo build --locked --release -p kernel --target x86_64-unknown-uefi \
+RUN cargo build --locked --profile kernel -p kernel --target x86_64-unknown-uefi \
  && cargo build --locked --release -p fs --example disk
 
 FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends qemu-system-x86 ovmf novnc websockify \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /target/x86_64-unknown-uefi/release/rustos.efi /rustos/esp/EFI/BOOT/BOOTX64.EFI
+COPY --from=build /target/x86_64-unknown-uefi/kernel/rustos.efi /rustos/esp/EFI/BOOT/BOOTX64.EFI
 COPY --from=build /target/release/examples/disk /usr/local/bin/rustos-disk
 COPY qemu.sh docker/start.sh /rustos/
 VOLUME /data

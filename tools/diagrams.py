@@ -80,14 +80,15 @@ def architecture() -> None:
     s = Svg(980, 690, "IronMind architecture: apps, crates, kernel, drivers, hardware")
     s.title("IronMind architecture", "Everything above the kernel is a plain Rust crate, tested on Linux with cargo test.")
     layers = [
-        ("WHAT YOU RUN", TEAL, [("Desktop", "11 apps"), ("Shell", "124 commands"), ("WebAssembly", "sandboxed"),
+        ("WHAT YOU RUN", TEAL, [("Desktop", "11 apps"), ("Shell", "130 commands"), ("WebAssembly", "sandboxed"),
                                 ("Windows .exe", "ring 3"), ("AI jobs", "chat · agents · train")]),
         ("CRATES WITHOUT HARDWARE ACCESS", VIOLET, [("ui", "drawing"), ("sh", "shell"), ("llm", "transformer"),
-                                                    ("ai", "admission"), ("fs", "crash-safe"), ("pe", "Windows"), ("wasm", "interpreter")]),
+                                                    ("ai", "admission"), ("fs", "crash-safe"), ("team", "agents"), ("pe", "Windows"), ("wasm", "sandbox")]),
         ("KERNEL · RUST · NO_STD", BLUE, [("Scheduler", "tasks, jobs, budgets"), ("Memory", "an arena per job"),
                                           ("User mode", "GDT, TSS, rights"), ("Helper cores", "shared AVX2 math"),
-                                          ("Users", "and rights")]),
-        ("DRIVERS", AMBER, [("NVMe", "8 reads a doorbell"), ("Keyboard, mouse", None), ("AC97 sound", None),
+                                          ("Team", "work for others"), ("Users", "and rights")]),
+        ("DRIVERS", AMBER, [("NVMe", "8 reads a doorbell"), ("Network", "virtio, TCP/IP"),
+                            ("USB", "keyboard, mouse"), ("AC97 sound", None),
                             ("Framebuffer", "4 buffers"), ("APIC timer", "100 Hz")]),
     ]
     y = 96
@@ -108,7 +109,7 @@ def boot() -> None:
     s.title("From power on to the desktop", "About one second, on 8 cores in KVM.")
     steps = [("UEFI firmware", None), ("Find the screen", "exit boot services"), ("Take memory", "largest free block"),
              ("SSE and AVX", "save areas"), ("Interrupts", "APIC timer, 100 Hz"), ("Helper cores", "start them all"),
-             ("User mode", "GDT, TSS, gate 36"), ("Scheduler", "shell, desktop"), ("NVMe", "and file system"),
+             ("User mode", "GDT, TSS, gate 36"), ("Scheduler", "shell, team, desktop"), ("NVMe", "and file system"),
              ("Desktop", "ready in ~1 s")]
     colors = [MUTED, BLUE, BLUE, BLUE, BLUE, BLUE, VIOLET, VIOLET, AMBER, TEAL]
     w, h, gap = 168, 62, 20
@@ -190,7 +191,43 @@ def gpu() -> None:
     s.save("gpu.svg")
 
 
+def team() -> None:
+    s = Svg(980, 590, "A team of IronMind machines: greetings between all, commands from one to the others, answers back")
+    s.title("Many machines, one team", "No server: each machine finds the others by itself, gives them work and takes work from them.")
+    s.panel(32, 92, 316, 300, TEAL, "DESKTOP · 4.1 MB · iron-4d01")
+    for i, (name, sub) in enumerate([("tell all run train", "every other machine at once"),
+                                     ("tell any run bench", "the one with the most time"),
+                                     ("ask What is a mutex?", "the one with a language model")]):
+        s.chip(52, 130 + i * 84, 276, 62, name, sub, TEAL, glow=(i == 0))
+    for i, (name, a, b) in enumerate([("iron-4d02", ("Trains", "as guest"), ("Its shell", "clean each time")),
+                                      ("iron-4d03", ("Trains", "as guest"), ("Its shell", "clean each time")),
+                                      ("iron-4d04", ("Trains", "as guest"), ("Language model", "answers for all"))]):
+        y = 92 + i * 104
+        color = VIOLET if i == 2 else BLUE
+        s.panel(600, y, 348, 92, color, f"NODE · 2.8 MB · {name}")
+        s.chip(616, y + 34, 152, 46, *a, color)
+        s.chip(780, y + 34, 152, 46, *b, color)
+        s.arrow(352, 148 + i * 88, 596, y + 40)
+        s.curve(f"M596,{y + 62} L354,{170 + i * 88}", GREEN)
+    s.text(474, 197, "commands, encrypted", 11, FG, 600, "middle")
+    s.text(474, 212, "TCP, only when needed", 11, MUTED, 400, "middle")
+    s.text(474, 294, "signed greetings", 11, GREEN, 600, "middle")
+    s.text(474, 309, "UDP, every second, between all", 11, MUTED, 400, "middle")
+    s.panel(32, 412, 916, 126, AMBER, "ONE REQUEST, STEP BY STEP")
+    steps = [("Two random numbers", "new keys each time"), ("The command", "encrypted, signed"),
+             ("Runs as guest", "in a shell of its own"), ("The output", "back as it comes"),
+             ("Clean shell", "for the next caller")]
+    for i, (name, sub) in enumerate(steps):
+        x = 48 + i * 180
+        s.chip(x, 452, 164, 62, name, sub, AMBER)
+        if i < 4:
+            s.arrow(x + 165, 483, x + 179, 483)
+    s.text(490, 568, "Whoever has the team's key can run commands on every machine, as guest. The encryption is tested, not audited.",
+           12, MUTED, 400, "middle")
+    s.save("team.svg")
+
+
 if __name__ == "__main__":
-    for draw in (architecture, boot, model, jobs, gpu):
+    for draw in (architecture, boot, model, jobs, gpu, team):
         draw()
     print("wrote", sorted(os.listdir(OUT)))

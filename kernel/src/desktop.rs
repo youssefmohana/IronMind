@@ -1,14 +1,14 @@
 //! Runs the desktop as a kernel task and connects it to the rest of the system.
 
 use crate::console::{self, Framebuffer};
-use crate::cpu::{self, inb, outb};
+use crate::cpu;
 use crate::sound::Sound;
 use crate::session::{self, WINDOW};
 use crate::{chat, input, interrupts, jobs, memory, sched, shell, storage};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use ui::{Desktop, FileRow, JobRow, Scores, ShellState, Stats, System, Training};
+use ui::{AgentRow, Desktop, FileRow, JobRow, Scores, ShellState, Stats, System, Training};
 
 /// Ticks between samples of the system state.
 const REFRESH: u64 = 25;
@@ -29,7 +29,7 @@ pub fn due() -> bool {
 
 pub extern "C" fn task() -> ! {
     let Some(screen) = console::take_screen() else { sched::stop_here() };
-    let kernel = Kernel { seen: 0, boot_clock: read_clock(), sound: Sound::start() };
+    let kernel = Kernel { seen: 0, boot_clock: cpu::read_clock(), sound: Sound::start() };
     let mut desktop = Desktop::new(screen.width as i32, screen.height as i32, kernel);
     loop {
         let start = sched::ticks();
@@ -121,6 +121,11 @@ impl System for Kernel {
         }
     }
 
+    fn team(&self) -> Vec<AgentRow> {
+        let row = |(s, _): (::team::Status, _)| AgentRow { name: s.name, cores: s.cores, load: s.load, busy: s.busy, thinks: !s.model.is_empty() };
+        crate::team::machines().into_iter().map(row).collect()
+    }
+
     fn training(&self, into: &mut Training) {
         jobs::TRAINING.with(|t| into.clone_from(t));
     }
@@ -181,38 +186,4 @@ impl System for Kernel {
     fn remove(&mut self, path: &str) -> Result<(), String> {
         Ok(storage::remove(path)?)
     }
-}
-
-/// Seconds since the start of 1970 from the battery-backed clock.
-pub fn read_clock() -> u64 {
-    let reg = |r: u8| {
-        outb(0x70, r);
-        inb(0x71)
-    };
-    let read = || {
-        // Wait for a running update to end. Gives up if there is no clock.
-        for _ in 0..1_000_000 {
-            if reg(0x0A) & 0x80 == 0 {
-                break;
-            }
-        }
-        [9, 8, 7, 4, 2, 0].map(reg)
-    };
-    let mut t = read();
-    for _ in 0..10 {
-        let again = read();
-        if t == again {
-            break;
-        }
-        t = again;
-    }
-    let mode = reg(0x0B);
-    let number = |v: u8| if mode & 4 == 0 { (v & 15) + (v >> 4) * 10 } else { v } as u64;
-    let [year, month, day, hour, minute, second] = t;
-    let (mut h, pm) = (number(hour & 0x7F), hour & 0x80 != 0);
-    if mode & 2 == 0 {
-        h = h % 12 + if pm { 12 } else { 0 };
-    }
-    let of_day = h % 24 * 3600 + number(minute) % 60 * 60 + number(second) % 60;
-    ui::seconds(2000 + number(year) % 100, number(month).clamp(1, 12), number(day).clamp(1, 31), of_day)
 }

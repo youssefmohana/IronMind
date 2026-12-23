@@ -7,7 +7,8 @@ Set MODEL to a chat model (Qwen2.5 in GGUF format) to also test chatting. This i
 slow without KVM. "test.py chat" tests only that, "test.py music"
 only the sound."""
 import codecs
-import hashlib, os, random, re, selectors, socket, subprocess, sys, tempfile, threading, time, zlib
+import hashlib, os, random, re, selectors, shutil, signal, socket, subprocess, sys, tempfile, threading, time, zlib
+from concurrent.futures import ThreadPoolExecutor
 from struct import pack, unpack
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -191,6 +192,7 @@ class Machine:
 
 
 ACCENT = "f47b3c"
+TEAL = "3cc8b4"
 # Icons in the dock, at 1280 x 800. Windows also open at known places.
 ICONS = {name: (360 + 64 * i, 755) for i, name in enumerate(
     "Terminal Chat Files Editor Monitor Lab Bench Music Calculator Clock System".split())}
@@ -201,14 +203,17 @@ def in_front(at, app):
     return at(ICONS[app][0], 788) == ACCENT
 
 
+def shows(m, name, what, there, timeout=30):
+    """Take the screenshot `name` until `there` finds what it looks for."""
+    end = time.time() + timeout
+    while not there(m.screen(name)):
+        assert time.time() < end, what + " was not drawn"
+    assert m.size == (1280, 800), m.size
+
+
 def desktop(m, ok):
     start = time.time()
-    while True:
-        at = m.screen("1-start")
-        assert m.size == (1280, 800), m.size
-        if in_front(at, "Terminal"):
-            break
-        assert time.time() < start + 30, "desktop was not drawn"
+    shows(m, "1-start", "desktop", lambda at: in_front(at, "Terminal"))
     m.pointer = (640, 400)
     ok(f"desktop appears, {time.time() - start:.0f} s after the prompt")
 
@@ -396,6 +401,124 @@ def network(ok, disk):
     finally:
         m.stop()
         server.shutdown()
+
+
+class Swarm(Machine):
+    """Machines from swarm.sh. This talks to the first one."""
+    def __init__(self, net, first, count, key, *desktop, **env):
+        self.monitor_path = os.path.join(tempfile.mkdtemp(), "monitor")
+        env = dict(os.environ, NO_BUILD="1", TEAM_NET=net, FIRST=str(first), KEY=key, SCREEN="1280x800",
+                   MONITOR=f"unix:{self.monitor_path},server,nowait", **env)
+        self.p = subprocess.Popen(["bash", "swarm.sh", str(count), *desktop], cwd=HERE, env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, start_new_session=True)
+        self.sel = selectors.DefaultSelector()
+        self.sel.register(self.p.stdout, selectors.EVENT_READ)
+        self.log, self.mark = "", 0
+
+    def diagnose(self):
+        return self.log[-3000:]
+
+    def stop(self):
+        # The script and all its machines.
+        if self.p.poll() is None:
+            os.killpg(self.p.pid, signal.SIGTERM)
+        self.p.wait(30)
+
+    def ask(self, command, pattern, timeout=30):
+        """Run a command, and return its output once it matches and the prompt is back."""
+        start = time.time()
+        self.send(command)
+        self.expect(re.escape(command.split()[-1]) + r"\n", timeout)  # the echo
+        got = self.expect(rf"([\s\S]*?{pattern}[\s\S]*?)ironmind> ", timeout)
+        self.took = time.time() - start
+        return got[1]
+
+
+def team(ok, model=None):
+    """Several machines on one network, without DHCP, work together."""
+    for kind in (["node"], []):
+        subprocess.run(["bash", "build.sh", *kind], cwd=HERE, check=True, stdout=subprocess.DEVNULL)
+    with ThreadPoolExecutor() as pool:
+        for part in [pool.submit(team_of_nodes, ok), pool.submit(team_with_desktop, ok, model)]:
+            part.result()
+
+
+def team_of_nodes(ok):
+    """Light machines find each other and share work. One with another key stays out."""
+    net, key = f"230.0.0.1:{random.randrange(20000, 40000)}", os.urandom(16).hex()
+    m = Swarm(net, 1, 3, key)
+    stranger = Swarm(net, 40, 1, "f" * 32)
+    try:
+        for _ in range(2):
+            m.expect(r"\[team\] iron-4d0[23] is here", 120)
+        used = int(re.search(r"(\d+) KB used", m.ask("mem", "KB used"))[1])
+        ok(f"three machines with 128 MB and no disk find each other without DHCP, their kernels use {used / 1024:.1f} MB")
+        out = m.ask("tell iron-4d02 'whoami; pwd; hostname; echo $((6 * 7))'", "42")
+        assert out.split() == ["guest", "/", "iron-4d02", "42"], out
+        took = m.took
+        out = m.ask("tell all uname -n | sort", "4d03: iron-4d03")
+        assert out.split("\n")[:2] == ["iron-4d02: iron-4d02", "iron-4d03: iron-4d03"], out
+        ok(f"a command on another machine answers in {took * 1000:.0f} ms, and on all in {m.took * 1000:.0f} ms, as guest")
+        out = m.ask("tell all 'cd /tmp; x=1'; tell all 'pwd; echo x=$x'", "4d03: x=")
+        assert out.count(": /\n") == 2 and out.count(": x=\n") == 2, out
+        for command in ("reboot", "su", "team leave", "tell any ls", "format --erase"):
+            m.ask(f"tell iron-4d02 {command}", "only at the machine itself")
+        ok("a caller leaves nothing for the next, and cannot switch off or take over a machine")
+        # One after the other, each to the machine that has the most time.
+        out = m.ask("tell any hostname; tell any hostname", "iron-4d0[23]\niron-4d0[23]")
+        assert len(set(out.split())) == 2, out
+        out = m.ask("tell all run train --mem 8M --wait", r"4d03: done: [^\n]*", 120)
+        assert len(re.findall(r"done: loss [\d.]+, 25\d/256 correct", out)) == 2, out
+        ok(f"two machines train a network at the same time for a third, in {m.took:.1f} s")
+        out = m.ask("tell iron-4d02 'seq 1 20000' | sha256sum", "[0-9a-f]{64}")
+        assert hashlib.sha256("".join(f"{i}\n" for i in range(1, 20001)).encode()).hexdigest() in out, out
+        ok(f"109 KB of output arrive complete, in {m.took:.1f} s")
+        stranger.expect("this machine is iron-4d28", 60)
+        out = m.ask("team", "iron-4d03")
+        assert "4d28" not in out, out
+        stranger.ask("tell any hostname", "no other machine of the team is here")
+        ok("a machine with another key sees nobody, and nobody sees it")
+    finally:
+        m.stop()
+        stranger.stop()
+
+
+def team_with_desktop(ok, model):
+    """The full desktop joins two light machines, answers their questions, and dies."""
+    net, key = f"230.0.0.1:{random.randrange(40000, 60000)}", os.urandom(16).hex()
+    folder = tempfile.mkdtemp()
+    disk = os.path.join(folder, "disk.img")
+    host(disk, "create", os.path.getsize(model) * 3 // 2 >> 20 if model else 64)
+    if model:
+        host(disk, "put", model, "/models/test.gguf")
+    m = Swarm(net, 1, 2, key)
+    d = Swarm(net, 9, 1, key, "desktop", "-display", "none", DISK=disk)
+    try:
+        for _ in range(2):
+            d.expect(r"\[team\] iron-4d0[12] is here", 120)
+        d.ask("tell all run spin --mem 1M", "4d02: [^(]")  # so that there is something to see
+        shows(d, "14-team", "desktop", lambda at: in_front(at, "Terminal"))
+        d.monitor("sendkey alt-f4 20")  # the terminal hides the team
+        # A light for each of the three machines, and none for a fourth.
+        lights = lambda at: [at(62, 286 + 26 * i) in (ACCENT, TEAL) for i in range(4)]
+        shows(d, "14-team", "team", lambda at: lights(at) == [True, True, True, False])
+        ok("a desktop joins and shows the team, see screenshots/14-team.png")
+        if model:
+            m.ask("ask hello", "no model")
+            d.send("chat /models/test.gguf")
+            d.expect("is ready after", 400)
+            time.sleep(2)  # until the others heard of it
+            out = m.ask("ask What is the capital of France? One word.", r"tokens, [\d.]+ per second", 300)
+            assert "(iron-4d09 answers)" in out and "Paris" in out, out
+            ok("a machine without a model has its question answered by the one that has it")
+        d.stop()
+        m.expect(r"\[team\] iron-4d09 is gone", 30)
+        m.ask("tell iron-4d09 hostname", "no such machine")
+        ok("a machine that dies is forgotten")
+    finally:
+        d.stop()
+        m.stop()
+        shutil.rmtree(folder)
 
 
 def windows(ok, disk):
@@ -742,6 +865,8 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)
             return windows(ok, os.path.join(folder, "disk.img"))
+    if "team" in sys.argv:
+        return team(ok, model)
     if "net" in sys.argv:
         with tempfile.TemporaryDirectory() as folder:
             host(os.path.join(folder, "disk.img"), "create", 32)

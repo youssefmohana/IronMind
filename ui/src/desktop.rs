@@ -233,6 +233,8 @@ pub struct Snapshot {
     pub cpu: Vec<u32>,
     /// Bytes used and in all on the disk.
     pub disk: Option<(u64, u64)>,
+    /// The machines of the team, this one first.
+    pub team: Vec<crate::AgentRow>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,7 +381,7 @@ impl<S: System> Desktop<S> {
             cpu.push((100 * ticks.saturating_sub(idle) / ticks) as u32);
             self.measured = (stats.ticks, stats.idle_ticks);
         }
-        self.snapshot = Snapshot { stats, jobs: self.sys.jobs(), cpu, disk: self.sys.disk_usage() };
+        self.snapshot = Snapshot { stats, jobs: self.sys.jobs(), cpu, disk: self.sys.disk_usage(), team: self.sys.team() };
         let version = |t: &Training| (t.job, t.step, t.loss_len);
         let old = version(&self.training);
         self.sys.training(&mut self.training);
@@ -820,6 +822,11 @@ impl<S: System> Desktop<S> {
                 widgets::draw_clock(ui, r, self.snapshot.stats.time);
             }
         }
+        if let Some(r) = widgets::team_area(ui.canvas.w, ui.canvas.h, TOP) {
+            if r.intersect(area).h > 0 {
+                widgets::draw_team(ui, r, &self.snapshot.team);
+            }
+        }
 
         for win in self.windows.iter().filter(|w| w.shown == Shown::Open) {
             if let (Some(area), true) = (snap, front == Some(win.app)) {
@@ -893,6 +900,7 @@ fn live_areas(c: &Canvas) -> Vec<Rect> {
     let mut areas = vec![Rect::new(0, 0, c.w, TOP)];
     areas.extend(hud_area(c));
     areas.extend(widgets::clock_area(c.w, c.h, TOP));
+    areas.extend(widgets::team_area(c.w, c.h, TOP));
     areas
 }
 
@@ -1160,15 +1168,25 @@ fn top_bar(ui: &mut Ui, front: Option<App>, menu: bool, s: &Snapshot, arabic_key
     right = pill.x - 14;
     if w >= 700 {
         let running = s.jobs.iter().filter(|j| j.state == "running").count();
-        if running > 0 {
-            let label = format!("{running} {}", crate::arabic::tr(if running == 1 { "job" } else { "jobs" }));
+        let machines = s.team.len();
+        // What is there, with a light: jobs of this machine, and machines of the team.
+        for (n, one, many, color, action) in [
+            (running, "job", "jobs", theme::CYAN, Action::Open(App::Monitor)),
+            (machines, "agent", "agents", theme::TEAL, Action::Run("team")),
+        ] {
+            if n == 0 {
+                continue;
+            }
+            let label = format!("{n} {}", crate::arabic::tr(if n == 1 { one } else { many }));
             let pill = Rect::new(right - Font::Small.width(&label) - 22, y + 6, Font::Small.width(&label) + 22, 18);
-            ui.canvas.round_tint(pill, 9, theme::CYAN, 36);
-            ui.canvas.outline(pill, 9, theme::CYAN, 120);
-            ui.canvas.disc((pill.x + 9) * 16, (pill.y + 9) * 16, 3 * 16, theme::CYAN);
+            ui.canvas.round_tint(pill, 9, color, if ui.hovers(action) { 70 } else { 36 });
+            ui.canvas.outline(pill, 9, color, 120);
+            ui.canvas.disc((pill.x + 9) * 16, (pill.y + 9) * 16, 3 * 16, color);
             ui.canvas.text(pill.x + 16, pill.y + 2, &label, theme::TEXT, Font::Small);
-            right = pill.x - 14;
+            ui.hit(pill, action);
+            right = pill.x - 8;
         }
+        right -= 6;
         let pool = percent(s.stats.pool_used as u64, s.stats.pool_size as u64);
         for text in [format!("MEM {pool}%"), format!("CPU {}%", s.cpu.last().unwrap_or(&0))] {
             let x = right - Font::Small.width(&text);

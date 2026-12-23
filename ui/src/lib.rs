@@ -84,6 +84,19 @@ pub struct ShellState {
     pub user: String,
 }
 
+/// A machine of the team, for the panel on the desktop.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentRow {
+    pub name: String,
+    pub cores: u16,
+    /// Processor load in percent.
+    pub load: u8,
+    /// It works for another machine.
+    pub busy: bool,
+    /// It has a language model that answers questions.
+    pub thinks: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobRow {
     pub id: u32,
@@ -306,6 +319,10 @@ pub trait System {
     fn new_messages(&mut self) -> Vec<String>;
     fn jobs(&self) -> Vec<JobRow>;
     fn stats(&self) -> Stats;
+    /// The machines of the team, this one first. Empty without a team.
+    fn team(&self) -> Vec<AgentRow> {
+        Vec::new()
+    }
     /// The latest training run. Its job id is 0 when there was none.
     fn training(&self, into: &mut Training);
     /// The latest benchmark run.

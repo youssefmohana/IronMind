@@ -83,6 +83,9 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Make the system folders and the users list, once a disk is there. Run at boot.
 pub fn setup() {
+    let remote = crate::session::REMOTE;
+    sched::set_session_user(remote, GUEST);
+    crate::session::set_user_name(remote, "guest");
     let made = [
         storage::system_folder("/etc", ROOT, READ),
         storage::system_folder("/home", ROOT, READ),
@@ -102,10 +105,15 @@ pub fn setup() {
     }
     let start = start_user();
     let name = name(start);
-    for n in 0..sched::SESSIONS {
+    for n in (0..sched::SESSIONS).filter(|n| *n != remote) {
         sched::set_session_user(n, start);
         crate::session::set_user_name(n, &name);
     }
+}
+
+/// Who the shell of session `n` starts as. Other machines are never root here.
+pub fn first_user(n: usize) -> u16 {
+    if n == crate::session::REMOTE { GUEST } else { start_user() }
 }
 
 /// Who a new shell starts as.
