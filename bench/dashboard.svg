@@ -44,5 +44,5 @@
 <text x="718.9" y="483" font-size="12" fill="#8a94ab">97.0</text>
 <rect x="140" y="492" width="597.4" height="16" rx="3" fill="#4fd1c5"/>
 <text x="745.4" y="505" font-size="12" fill="#e8ecf4">101.5</text>
-<text x="32" y="542" font-size="12" fill="#8a94ab">Windows 11: not measured. Smart App Control blocks unsigned builds. Source: tools/agents.py and the README benchmarks.</text>
+<text x="32" y="542" font-size="12" fill="#8a94ab">Windows 11: not measured. Smart App Control blocks unsigned builds. Source: docs/benchmarks.md.</text>
 </svg>

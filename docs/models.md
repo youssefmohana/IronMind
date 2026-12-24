@@ -12,7 +12,7 @@ Copy a Qwen2 or Qwen2.5 chat model in GGUF format to the disk while IronMind is 
 
 In the terminal: `chat` loads the first model, `ask <question>` asks it.
 
-Speed depends on KVM, the processor's hardware virtualization. Measured on one laptop with a 0.5B model and 8 cores:
+Speed depends on KVM, the processor's hardware virtualization. This table is from an early version; with KVM, loading now takes 0.36 s and answers come at 36.7 tokens/s. One laptop, a 0.5B model and 8 cores:
 
 | | With KVM | Emulated |
 |---|---|---|
@@ -29,7 +29,7 @@ The second command stops everything that runs in WSL. `run.sh` uses KVM by itsel
 
     cargo run --release -p llm --example chat -- model.gguf ask "What is the capital of France?"
 
-`THREADS=n` sets how many cores it uses. How the two compare is in [Benchmarks](../README.md#benchmarks-rustos-against-linux).
+`THREADS=n` sets how many cores it uses. How the two compare is in [Benchmarks](benchmarks.md).
 
 **Pinning a model.** A file next to the model with its SHA-256, such as `/models/model.gguf.sha256`, makes `chat` refuse the model unless it matches. IronMind checks it while loading, so a swapped or damaged model never runs. Make it where the model was downloaded, then copy it with the model:
 

@@ -227,7 +227,75 @@ def team() -> None:
     s.save("team.svg")
 
 
+
+GROUND, PLATE, EDGE, IRON, MIND, INK = "#0b0d12", "#12151c", "#2a303d", "#f47b3c", "#3fe0f0", "#e9ecf2"
+
+
+def hexagon(cx, cy, r) -> str:
+    """Corners of a hexagon that stands on a tip, like the logo."""
+    return " ".join(f"{cx + r * x:.1f},{cy + r * y:.1f}" for x, y in
+                    ((0, -1), (.866, -.5), (.866, .5), (0, 1), (-.866, .5), (-.866, -.5)))
+
+
+def cell(s: Svg, cx, cy, r, color, strength=0.14) -> None:
+    s.add(f'<polygon points="{hexagon(cx, cy, r)}" fill="{PLATE}"/>')
+    s.add(f'<polygon points="{hexagon(cx, cy, r)}" fill="{color}" fill-opacity="{strength}" stroke="{color}" '
+          'stroke-width="2" stroke-linejoin="round"/>')
+
+
+def highlights() -> None:
+    """The main numbers around the logo. They come from docs/benchmarks.md."""
+    s = Svg(920, 452, "IronMind in numbers. A chat next to 4 busy programs keeps 95% of its speed, on Linux 49%. "
+            "8 agents at once: 101.5 tokens per second, Linux 43.0 as programs of their own. Loading a model: 0.36 s, Linux 0.52. "
+            "A command to 11 machines: 59 ms. A node boots with 96 MB. One chat alone: 36.7 tokens per second, Linux 40.4.")
+    s.add(f'<rect width="920" height="452" rx="16" fill="{GROUND}"/>')
+    r, dx = 116, 212
+    top = [("95%", "chat speed kept", "beside 4 busy programs", "Linux 49%", IRON),
+           ("101.5", "tokens/s, 8 agents", "sharing one model", "Linux 43.0", IRON),
+           ("0.36 s", "to load a model", "from a cold disk", "Linux 0.52 s", IRON),
+           ("59 ms", "a command", "to 11 other machines", "Linux not measured", MIND)]
+    low = [("96 MB", "of memory", "boots a node", "no disk needed", MIND), None,
+           ("36.7", "tokens/s, one chat", "alone on the PC", "Linux 40.4 wins", MUTED)]
+    cells = [(460 + (i - 1.5) * dx, 134, c) for i, c in enumerate(top)] + [(460 + (i - 1) * dx, 318, c) for i, c in enumerate(low)]
+    for cx, cy, c in cells:
+        if c is None:
+            with open(os.path.join(os.path.dirname(OUT), "logo.svg"), encoding="utf-8") as f:
+                logo = f.read().strip()
+            size = 2 * r * 256 / 250.8
+            s.add(logo.replace('width="256" height="256"', f'x="{cx - size / 2:.1f}" y="{cy - size / 2:.1f}" width="{size:.1f}" height="{size:.1f}"'))
+            continue
+        number, what, more, linux, color = c
+        cell(s, cx, cy, r, color)
+        s.text(cx, cy - 18, number, 38, INK, 700, "middle")
+        s.text(cx, cy + 10, what, 16, INK, 600, "middle")
+        s.text(cx, cy + 31, more, 15, "#a6adbd", 400, "middle")
+        s.text(cx, cy + 60, linux, 15, "#a6adbd" if color == MUTED else color, 600, "middle")
+    s.save("highlights.svg")
+
+
+def roadmap() -> None:
+    """The council's plan. It comes from docs/interface-and-speed-plan.md."""
+    s = Svg(920, 300, "The plan in five steps. 0 Measure: a command for every number. 1 Feel: a key reaches the screen in 4 ms. "
+            "2 Agents: 32 at once. 3 Swarm: agents on several PCs. 4 Mixed work: the screen is the scheduler.")
+    s.add(f'<rect width="920" height="300" rx="16" fill="{GROUND}"/>')
+    s.text(32, 40, "The plan in five steps", 20, INK, 600)
+    s.text(888, 40, "Targets, not results", 15, "#a6adbd", 400, "end")
+    steps = [("0", "Measure", "a command for", "every number", IRON), ("1", "Feel", "key to screen", "in 4 ms, not 13–18", IRON),
+             ("2", "Agents", "32 at once,", "not 8", MIND), ("3", "Swarm", "agents spread", "over real PCs", MIND),
+             ("4", "Mixed work", "the screen is", "the scheduler", VIOLET)]
+    for i, (n, name, a, b, color) in enumerate(steps):
+        cx = 100 + 180 * i
+        if i:
+            s.add(f'<path d="M{cx - 126},122 L{cx - 54},122" stroke="{EDGE}" stroke-width="4" stroke-linecap="round"/>')
+        cell(s, cx, 122, 52, color)
+        s.text(cx, 133, n, 32, INK, 700, "middle")
+        s.text(cx, 208, name, 18, INK, 600, "middle")
+        s.text(cx, 234, a, 15, "#a6adbd", 400, "middle")
+        s.text(cx, 255, b, 15, "#a6adbd", 400, "middle")
+    s.save("roadmap.svg")
+
+
 if __name__ == "__main__":
-    for draw in (architecture, boot, model, jobs, gpu, team):
+    for draw in (architecture, boot, model, jobs, gpu, team, highlights, roadmap):
         draw()
     print("wrote", sorted(os.listdir(OUT)))

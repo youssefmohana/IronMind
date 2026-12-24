@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 452" width="920" height="452" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="IronMind in numbers. A chat next to 4 busy programs keeps 95% of its speed, on Linux 49%. 8 agents at once: 101.5 tokens per second, Linux 43.0 as programs of their own. Loading a model: 0.36 s, Linux 0.52. A command to 11 machines: 59 ms. A node boots with 96 MB. One chat alone: 36.7 tokens per second, Linux 40.4.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a94ab"/></marker><filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6"/></filter></defs>
+<rect width="920" height="452" rx="16" fill="#0f1420"/>
+<rect width="920" height="452" rx="16" fill="#0b0d12"/>
+<polygon points="142.0,18.0 242.5,76.0 242.5,192.0 142.0,250.0 41.5,192.0 41.5,76.0" fill="#12151c"/>
+<polygon points="142.0,18.0 242.5,76.0 242.5,192.0 142.0,250.0 41.5,192.0 41.5,76.0" fill="#f47b3c" fill-opacity="0.14" stroke="#f47b3c" stroke-width="2" stroke-linejoin="round"/>
+<text x="142" y="116" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">95%</text>
+<text x="142" y="144" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">chat speed kept</text>
+<text x="142" y="165" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">beside 4 busy programs</text>
+<text x="142" y="194" font-size="15" fill="#f47b3c" font-weight="600" text-anchor="middle">Linux 49%</text>
+<polygon points="354.0,18.0 454.5,76.0 454.5,192.0 354.0,250.0 253.5,192.0 253.5,76.0" fill="#12151c"/>
+<polygon points="354.0,18.0 454.5,76.0 454.5,192.0 354.0,250.0 253.5,192.0 253.5,76.0" fill="#f47b3c" fill-opacity="0.14" stroke="#f47b3c" stroke-width="2" stroke-linejoin="round"/>
+<text x="354" y="116" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">101.5</text>
+<text x="354" y="144" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">tokens/s, 8 agents</text>
+<text x="354" y="165" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">sharing one model</text>
+<text x="354" y="194" font-size="15" fill="#f47b3c" font-weight="600" text-anchor="middle">Linux 43.0</text>
+<polygon points="566.0,18.0 666.5,76.0 666.5,192.0 566.0,250.0 465.5,192.0 465.5,76.0" fill="#12151c"/>
+<polygon points="566.0,18.0 666.5,76.0 666.5,192.0 566.0,250.0 465.5,192.0 465.5,76.0" fill="#f47b3c" fill-opacity="0.14" stroke="#f47b3c" stroke-width="2" stroke-linejoin="round"/>
+<text x="566" y="116" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">0.36 s</text>
+<text x="566" y="144" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">to load a model</text>
+<text x="566" y="165" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">from a cold disk</text>
+<text x="566" y="194" font-size="15" fill="#f47b3c" font-weight="600" text-anchor="middle">Linux 0.52 s</text>
+<polygon points="778.0,18.0 878.5,76.0 878.5,192.0 778.0,250.0 677.5,192.0 677.5,76.0" fill="#12151c"/>
+<polygon points="778.0,18.0 878.5,76.0 878.5,192.0 778.0,250.0 677.5,192.0 677.5,76.0" fill="#3fe0f0" fill-opacity="0.14" stroke="#3fe0f0" stroke-width="2" stroke-linejoin="round"/>
+<text x="778" y="116" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">59 ms</text>
+<text x="778" y="144" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">a command</text>
+<text x="778" y="165" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">to 11 other machines</text>
+<text x="778" y="194" font-size="15" fill="#3fe0f0" font-weight="600" text-anchor="middle">Linux not measured</text>
+<polygon points="248.0,202.0 348.5,260.0 348.5,376.0 248.0,434.0 147.5,376.0 147.5,260.0" fill="#12151c"/>
+<polygon points="248.0,202.0 348.5,260.0 348.5,376.0 248.0,434.0 147.5,376.0 147.5,260.0" fill="#3fe0f0" fill-opacity="0.14" stroke="#3fe0f0" stroke-width="2" stroke-linejoin="round"/>
+<text x="248" y="300" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">96 MB</text>
+<text x="248" y="328" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">of memory</text>
+<text x="248" y="349" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">boots a node</text>
+<text x="248" y="378" font-size="15" fill="#3fe0f0" font-weight="600" text-anchor="middle">no disk needed</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="341.6" y="199.6" width="236.8" height="236.8"><title>IronMind</title><defs><radialGradient id="g"><stop offset="0" stop-color="#50dcff" stop-opacity=".8"/><stop offset="1" stop-color="#50dcff" stop-opacity="0"/></radialGradient></defs><polygon points="128.0,2.6 236.6,65.3 204.0,84.1 128.0,40.2" fill="#d2844f" stroke="#d2844f" stroke-width="0.6"/><polygon points="128.0,40.2 204.0,84.1 171.5,102.9 128.0,77.8" fill="#a35530" stroke="#a35530" stroke-width="0.6"/><polygon points="236.6,65.3 236.6,190.7 204.0,171.9 204.0,84.1" fill="#8d3f21" stroke="#8d3f21" stroke-width="0.6"/><polygon points="204.0,84.1 204.0,171.9 171.5,153.1 171.5,102.9" fill="#d58852" stroke="#d58852" stroke-width="0.6"/><polygon points="236.6,190.7 128.0,253.4 128.0,215.8 204.0,171.9" fill="#72240f" stroke="#72240f" stroke-width="0.6"/><polygon points="204.0,171.9 128.0,215.8 128.0,178.2 171.5,153.1" fill="#e99c5f" stroke="#e99c5f" stroke-width="0.6"/><polygon points="128.0,253.4 19.4,190.7 52.0,171.9 128.0,215.8" fill="#9b4e2b" stroke="#9b4e2b" stroke-width="0.6"/><polygon points="128.0,215.8 52.0,171.9 84.5,153.1 128.0,178.2" fill="#ca7d4a" stroke="#ca7d4a" stroke-width="0.6"/><polygon points="19.4,190.7 19.4,65.3 52.0,84.1 52.0,171.9" fill="#e09359" stroke="#e09359" stroke-width="0.6"/><polygon points="52.0,171.9 52.0,84.1 84.5,102.9 84.5,153.1" fill="#984a28" stroke="#984a28" stroke-width="0.6"/><polygon points="19.4,65.3 128.0,2.6 128.0,40.2 52.0,84.1" fill="#fbae6b" stroke="#fbae6b" stroke-width="0.6"/><polygon points="52.0,84.1 128.0,40.2 128.0,77.8 84.5,102.9" fill="#84361b" stroke="#84361b" stroke-width="0.6"/><polygon points="128.0,77.8 171.5,102.9 171.5,153.1 128.0,178.2 84.5,153.1 84.5,102.9" fill="#0e121c"/><circle cx="128.0" cy="128.0" r="42.6" fill="url(#g)"/><line x1="90.4" y1="128.0" x2="165.6" y2="128.0" stroke="#d2f8ff" stroke-width="9.0" stroke-linecap="round"/></svg>
+<polygon points="672.0,202.0 772.5,260.0 772.5,376.0 672.0,434.0 571.5,376.0 571.5,260.0" fill="#12151c"/>
+<polygon points="672.0,202.0 772.5,260.0 772.5,376.0 672.0,434.0 571.5,376.0 571.5,260.0" fill="#8a94ab" fill-opacity="0.14" stroke="#8a94ab" stroke-width="2" stroke-linejoin="round"/>
+<text x="672" y="300" font-size="38" fill="#e9ecf2" font-weight="700" text-anchor="middle">36.7</text>
+<text x="672" y="328" font-size="16" fill="#e9ecf2" font-weight="600" text-anchor="middle">tokens/s, one chat</text>
+<text x="672" y="349" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">alone on the PC</text>
+<text x="672" y="378" font-size="15" fill="#a6adbd" font-weight="600" text-anchor="middle">Linux 40.4 wins</text>
+</svg>

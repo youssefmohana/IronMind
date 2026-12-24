@@ -10,6 +10,8 @@ From Windows, in this folder (builds inside Ubuntu/WSL, then opens a QEMU window
 
     wsl -e bash -l ./run.sh
 
+It starts at 1920 by 1080. `SCREEN=2560x1440 ./run.sh` picks another size.
+
 ### In the browser, with Docker
 
     wsl -e bash -l ./demo.sh [folder with .gguf models]
@@ -47,3 +49,14 @@ Needs Rust with the `x86_64-unknown-uefi` target, `qemu-system-x86` and `ovmf`.
 | Alt+F4 | Close the window |
 | Ctrl+S | Save in Editor |
 | Space, Left, Right, Up, Down | Music: play or pause, previous, next, louder, quieter |
+
+## The little things
+
+- Cards pop up when a job ends, in green, red or orange, and go away after six seconds.
+- The clock on the wallpaper greets you by the time of day, in English or Arabic.
+- A pinned model (`model.gguf.sha256` next to it) is checked while it loads, so a swapped file never runs.
+- A wrong password waits 2 seconds; passwords take 20,000 rounds of SHA-256.
+- `kill` stops a job at any instruction, and all of its memory comes back at once.
+- The shell's `while` loop runs twice as fast as bash's on the same machine.
+- A mistake in a shell command restarts only that shell; the system keeps running.
+- Pull the power while files are written: the file system comes back with every finished file intact.
