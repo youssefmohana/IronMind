@@ -550,6 +550,7 @@ pub fn switch(frame: &mut Frame, tick: bool) -> usize {
             let to = &raw const s.tasks[next].fp;
             unsafe { cpu::switch_fp(from, to) };
             CURRENT[core].store(next, Ordering::Relaxed);
+            smp::got_task(core);
             ON_CPU[next].store(core as u8, Ordering::Relaxed);
             // The lock's release orders this before any core can pick `current`.
             PREV[core].store(current, Ordering::Relaxed);

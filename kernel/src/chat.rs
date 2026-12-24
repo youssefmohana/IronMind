@@ -309,7 +309,7 @@ pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) 
             // Only now, so that a question asked as soon as this appears is taken.
             let first = LOAD.with(|l| (!core::mem::replace(&mut l.logged, true)).then(|| cpu::micros_since(l.start) / 1000));
             if let Some(ms) = first {
-                log!("[job {id}] {} is ready after {}.{} s", path.as_str(), ms / 1000, ms % 1000 / 100);
+                log!("[job {id}] {} is ready after {}.{:02} s", path.as_str(), ms / 1000, ms % 1000 / 10);
             }
             slow(&mut || sched::block_unless(|| CHAT.with(|s| s.question_len > 0 || s.forget || s.agents > 0)));
             Ok(CHAT.with(|s| {

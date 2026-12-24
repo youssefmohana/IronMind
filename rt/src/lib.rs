@@ -23,6 +23,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use linked_list_allocator::Heap;
 
 /// Kernel call numbers. Windows functions use the numbers below 0x100.
@@ -117,17 +118,17 @@ pub fn save(path: &str, data: &[u8]) -> Result<(), ()> {
 /// Processor cores, this one included. They never change while a program runs.
 pub fn cores() -> usize {
     static CORES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-    let mut n = CORES.load(core::sync::atomic::Ordering::Relaxed);
+    let mut n = CORES.load(Ordering::Relaxed);
     if n == 0 {
         n = unsafe { syscall(call::CORES, 0, 0, 0, 0).0 as usize };
-        CORES.store(n, core::sync::atomic::Ordering::Relaxed);
+        CORES.store(n, Ordering::Relaxed);
     }
     n
 }
 
 /// Bytes the heap started with: what is left of the job's memory budget.
 pub fn heap_size() -> usize {
-    HEAP_SIZE.load(core::sync::atomic::Ordering::Relaxed)
+    HEAP_SIZE.load(Ordering::Relaxed)
 }
 
 static HEAP_SIZE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -244,15 +245,33 @@ macro_rules! main {
 
 /// The program runs alone in its address space, with one thread, so the heap
 /// needs no lock.
-struct Alloc(UnsafeCell<Heap>);
+///
+/// Beside it, the address from which on the heap was never used: the kernel
+/// hands it over cleared, so `alloc_zeroed` need not clear that part again.
+struct Alloc(UnsafeCell<Heap>, AtomicUsize);
 unsafe impl Sync for Alloc {}
 
 #[global_allocator]
-static HEAP: Alloc = Alloc(UnsafeCell::new(Heap::empty()));
+static HEAP: Alloc = Alloc(UnsafeCell::new(Heap::empty()), AtomicUsize::new(0));
+
+/// Room for the allocator's note at the start of free memory.
+const NOTE: usize = 16;
 
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        (*self.0.get()).allocate_first_fit(layout).map_or(core::ptr::null_mut(), |p| p.as_ptr())
+        let Ok(p) = (*self.0.get()).allocate_first_fit(layout) else { return core::ptr::null_mut() };
+        // The allocator keeps a note of two words in the free memory that follows.
+        let end = (p.as_ptr() as usize + layout.size()).next_multiple_of(NOTE) + NOTE;
+        self.1.fetch_max(end, Ordering::Relaxed);
+        p.as_ptr()
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let clean = self.1.load(Ordering::Relaxed);
+        let p = self.alloc(layout);
+        if !p.is_null() {
+            p.write_bytes(0, clean.saturating_sub(p as usize).min(layout.size()));
+        }
+        p
     }
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         (*self.0.get()).deallocate(core::ptr::NonNull::new_unchecked(p), layout)
@@ -265,9 +284,10 @@ unsafe impl GlobalAlloc for Alloc {
 /// Only once, before anything is allocated.
 pub unsafe fn start_heap() {
     let (start, size) = syscall(call::HEAP, 0, 0, 0, 0);
-    HEAP_SIZE.store(size as usize, core::sync::atomic::Ordering::Relaxed);
+    HEAP_SIZE.store(size as usize, Ordering::Relaxed);
     if size > 0 {
         (*HEAP.0.get()).init(start as *mut u8, size as usize);
+        HEAP.1.store(start as usize + 2 * NOTE, Ordering::Relaxed);
     }
 }
 
