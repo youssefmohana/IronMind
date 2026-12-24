@@ -6,7 +6,7 @@ What is done, what comes next and what does not work yet. All of it is about Iro
 
 ## What the council chose to do next
 
-Two reports weighed what is worth building, with a measurement behind each choice: the [council report](council-report.md) and the [interface and speed plan](interface-and-speed-plan.md). In short:
+Two reports weighed what is worth building, with a measurement behind each choice: the [council report](council-report.md) and the [interface and speed plan](interface-and-speed-plan.md). A third, the [developer desktop plan](developer-desktop-plan.md), covers the tools for a working day: editor, terminal, builds, Git, packages, and changes that wait for your yes. The first two in short:
 
 <p align="center"><img src="../diagrams/roadmap.svg" alt="The council's plan in five steps: measure, feel, agents, swarm, mixed work" width="900"></p>
 
