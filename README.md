@@ -421,6 +421,7 @@ Earlier rounds, all still in place:
 | [Teams of machines](docs/teams.md) | Several machines working together, the light build, safety |
 | [Windows programs](docs/windows.md) | Running `.exe` files, how they are walled off, what is missing |
 | [Council report](docs/council-report.md) | What to speed up next and why, with measurements, priorities and risks |
+| [Interface and speed plan](docs/interface-and-speed-plan.md) | The next interface, with its design values and toolkit, and the road to 32 agents |
 | [العربية](docs/arabic.md) | Arabic letters, right to left, the Arabic keyboard and calendar |
 
 ## Code
