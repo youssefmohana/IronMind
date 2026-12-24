@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 300" width="920" height="300" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="The plan in five steps. 0 Measure: a command for every number. 1 Feel: a key reaches the screen in 4 ms. 2 Agents: 32 at once. 3 Swarm: agents on several PCs. 4 Mixed work: the screen is the scheduler.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a94ab"/></marker><filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6"/></filter></defs>
+<rect width="920" height="300" rx="16" fill="#0f1420"/>
+<rect width="920" height="300" rx="16" fill="#0b0d12"/>
+<text x="32" y="40" font-size="20" fill="#e9ecf2" font-weight="600" text-anchor="start">The plan in five steps</text>
+<text x="888" y="40" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="end">Targets, not results</text>
+<polygon points="100.0,70.0 145.0,96.0 145.0,148.0 100.0,174.0 55.0,148.0 55.0,96.0" fill="#12151c"/>
+<polygon points="100.0,70.0 145.0,96.0 145.0,148.0 100.0,174.0 55.0,148.0 55.0,96.0" fill="#f47b3c" fill-opacity="0.14" stroke="#f47b3c" stroke-width="2" stroke-linejoin="round"/>
+<text x="100" y="133" font-size="32" fill="#e9ecf2" font-weight="700" text-anchor="middle">0</text>
+<text x="100" y="208" font-size="18" fill="#e9ecf2" font-weight="600" text-anchor="middle">Measure</text>
+<text x="100" y="234" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">a command for</text>
+<text x="100" y="255" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">every number</text>
+<path d="M154,122 L226,122" stroke="#2a303d" stroke-width="4" stroke-linecap="round"/>
+<polygon points="280.0,70.0 325.0,96.0 325.0,148.0 280.0,174.0 235.0,148.0 235.0,96.0" fill="#12151c"/>
+<polygon points="280.0,70.0 325.0,96.0 325.0,148.0 280.0,174.0 235.0,148.0 235.0,96.0" fill="#f47b3c" fill-opacity="0.14" stroke="#f47b3c" stroke-width="2" stroke-linejoin="round"/>
+<text x="280" y="133" font-size="32" fill="#e9ecf2" font-weight="700" text-anchor="middle">1</text>
+<text x="280" y="208" font-size="18" fill="#e9ecf2" font-weight="600" text-anchor="middle">Feel</text>
+<text x="280" y="234" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">key to screen</text>
+<text x="280" y="255" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">in 4 ms, not 13–18</text>
+<path d="M334,122 L406,122" stroke="#2a303d" stroke-width="4" stroke-linecap="round"/>
+<polygon points="460.0,70.0 505.0,96.0 505.0,148.0 460.0,174.0 415.0,148.0 415.0,96.0" fill="#12151c"/>
+<polygon points="460.0,70.0 505.0,96.0 505.0,148.0 460.0,174.0 415.0,148.0 415.0,96.0" fill="#3fe0f0" fill-opacity="0.14" stroke="#3fe0f0" stroke-width="2" stroke-linejoin="round"/>
+<text x="460" y="133" font-size="32" fill="#e9ecf2" font-weight="700" text-anchor="middle">2</text>
+<text x="460" y="208" font-size="18" fill="#e9ecf2" font-weight="600" text-anchor="middle">Agents</text>
+<text x="460" y="234" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">32 at once,</text>
+<text x="460" y="255" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">not 8</text>
+<path d="M514,122 L586,122" stroke="#2a303d" stroke-width="4" stroke-linecap="round"/>
+<polygon points="640.0,70.0 685.0,96.0 685.0,148.0 640.0,174.0 595.0,148.0 595.0,96.0" fill="#12151c"/>
+<polygon points="640.0,70.0 685.0,96.0 685.0,148.0 640.0,174.0 595.0,148.0 595.0,96.0" fill="#3fe0f0" fill-opacity="0.14" stroke="#3fe0f0" stroke-width="2" stroke-linejoin="round"/>
+<text x="640" y="133" font-size="32" fill="#e9ecf2" font-weight="700" text-anchor="middle">3</text>
+<text x="640" y="208" font-size="18" fill="#e9ecf2" font-weight="600" text-anchor="middle">Swarm</text>
+<text x="640" y="234" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">agents spread</text>
+<text x="640" y="255" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">over real PCs</text>
+<path d="M694,122 L766,122" stroke="#2a303d" stroke-width="4" stroke-linecap="round"/>
+<polygon points="820.0,70.0 865.0,96.0 865.0,148.0 820.0,174.0 775.0,148.0 775.0,96.0" fill="#12151c"/>
+<polygon points="820.0,70.0 865.0,96.0 865.0,148.0 820.0,174.0 775.0,148.0 775.0,96.0" fill="#a78bfa" fill-opacity="0.14" stroke="#a78bfa" stroke-width="2" stroke-linejoin="round"/>
+<text x="820" y="133" font-size="32" fill="#e9ecf2" font-weight="700" text-anchor="middle">4</text>
+<text x="820" y="208" font-size="18" fill="#e9ecf2" font-weight="600" text-anchor="middle">Mixed work</text>
+<text x="820" y="234" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">the screen is</text>
+<text x="820" y="255" font-size="15" fill="#a6adbd" font-weight="400" text-anchor="middle">the scheduler</text>
+</svg>
