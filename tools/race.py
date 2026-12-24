@@ -8,12 +8,16 @@ virtual machine as IronMind (QEMU with KVM, 8 cores, in Docker): the kernel WSL2
 itself runs on, booted with an initramfs that holds the program and the model.
 Both are then nested the same way, which the plain Linux run is not.
 
+Those two have the model in memory before they start. IronMind reads it from its
+virtual NVMe disk, so "Linux VM, disk" does as well: the same machine with the model
+on an ext4 disk that nothing has read yet.
+
 Run from the repository in WSL, after ./build.sh and
   cargo build --release -p llm --example chat
   RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR=~/.cache/rustos-static \\
     cargo build --release -p llm --example chat --target x86_64-unknown-linux-gnu
 Usage: python3 tools/race.py [runs, default 3; a multiple of 3 is fairest]"""
-import re, statistics, struct, subprocess, sys, time
+import re, shutil, statistics, subprocess, sys, tempfile, time
 
 from agents import CORES, EXE, MODEL, QUESTIONS, fnv, os, select, ROOT
 
@@ -33,6 +37,7 @@ def linux():
 WSL_KERNEL = "/mnt/c/Program Files/WSL/tools/kernel"
 STATIC = os.path.expanduser("~/.cache/rustos-static/x86_64-unknown-linux-gnu/release/examples/chat")
 CPIO = os.path.expanduser("~/.cache/rustos-race-linux.cpio")
+EXT4 = os.path.expanduser("~/.cache/rustos-race-linux.ext4")
 
 
 def cpio(out, entries):
@@ -50,18 +55,28 @@ def cpio(out, entries):
                 f.write(b"\0" * (-size % 4))
 
 
-def linux_vm():
+def linux_vm(disk=False):
     if not os.path.exists(CPIO) or os.path.getmtime(CPIO) < max(os.path.getmtime(STATIC), os.path.getmtime(MODEL)):
         cpio(CPIO, [("dev", 0o40755, 0, None), ("dev/console", 0o20600, 5 << 8 | 1, None),
                     ("chat", 0o100755, 0, STATIC), ("model.gguf", 0o100644, 0, MODEL)])
+    if disk and (not os.path.exists(EXT4) or os.path.getmtime(EXT4) < os.path.getmtime(CPIO)):
+        with tempfile.TemporaryDirectory() as root:
+            os.mkdir(os.path.join(root, "dev"))
+            shutil.copy(STATIC, os.path.join(root, "chat"))
+            shutil.copy(MODEL, os.path.join(root, "model.gguf"))
+            size = (os.path.getsize(MODEL) >> 20) + 100
+            subprocess.run(["mkfs.ext4", "-q", "-F", "-d", root, EXT4, f"{size}M"], check=True)
     quoted = " ".join(f'"{q}"' for q in QUESTIONS)
     # Unknown name=value words become the program's environment; those after -- its arguments.
-    line = f"console=ttyS0 quiet panic=-1 rdinit=/chat THREADS={CORES} -- /model.gguf ask {quoted}"
+    start = "root=/dev/nvme0n1 ro init=/chat" if disk else "rdinit=/chat"
+    line = f"console=ttyS0 quiet panic=-1 {start} THREADS={CORES} -- /model.gguf ask {quoted}"
+    source = ["-drive", "if=none,id=disk,format=raw,readonly=on,file=/disk", "-device", "nvme,drive=disk,serial=race"] if disk else ["-initrd", "/initrd"]
     # The model is in memory twice while it loads (the initramfs, then the program's copy): 3 GB, not 2.
     r = subprocess.run(["docker", "run", "--rm", "--name", "linux-race", "--device", "/dev/kvm",
-                        "-v", f"{WSL_KERNEL}:/kernel:ro", "-v", f"{CPIO}:/initrd:ro", "rustos",
+                        "-v", f"{WSL_KERNEL}:/kernel:ro", "-v", f"{CPIO}:/initrd:ro",
+                        *(["-v", f"{EXT4}:/disk:ro"] if disk else []), "rustos",
                         "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", str(CORES),
-                        "-m", "3G", "-mem-prealloc", "-kernel", "/kernel", "-initrd", "/initrd", "-append", line,
+                        "-m", "3G", "-mem-prealloc", "-kernel", "/kernel", *source, "-append", line,
                         "-nographic", "-nodefaults", "-serial", "stdio", "-no-reboot"],
                        capture_output=True, timeout=1800)
     out = r.stdout.decode("utf-8", "replace").replace("\r", "")
@@ -120,7 +135,7 @@ def main():
     runs = int(sys.argv[1]) if len(sys.argv) > 1 else 3
     contestants = [("Linux", linux), ("IronMind", ironmind)]
     if os.path.exists(WSL_KERNEL) and os.path.exists(STATIC):
-        contestants.insert(1, ("Linux VM", linux_vm))
+        contestants[1:1] = [("Linux VM", linux_vm), ("Linux VM, disk", lambda: linux_vm(disk=True))]
     results = {name: [] for name, _ in contestants}
     for i in range(runs):
         for name, run in contestants[i % len(contestants):] + contestants[:i % len(contestants)]:

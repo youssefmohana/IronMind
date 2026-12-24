@@ -58,6 +58,8 @@ const CHAT_CALL: u64 = 0x10F;
 /// programs, the heap's lists: at least this, or a 16th of the budget.
 const MARGIN: usize = 256 << 10;
 const MIN_HEAP: usize = 64 << 10;
+/// A program's memory is cleared in pieces of this size, on every core.
+const CLEAR: usize = 4 << 20;
 const MAX_PATH: u64 = 1024;
 /// The thread block: 2 pages, like Windows' TEB, with the PEB inside, then a
 /// page for the PEB's process parameters, all zero: MSVC's static C runtime
@@ -166,7 +168,7 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
     };
     let base = mem as usize;
     let region = unsafe { core::slice::from_raw_parts_mut(mem, size) };
-    region.fill(0);
+    ai::parallel::for_pieces(region, CLEAR, |_, piece| piece.fill(0));
     let calls = base + code - PAGE;
     write_calls(&mut region[code - PAGE..code]);
     let kernel = |library: &str, function: &str| {

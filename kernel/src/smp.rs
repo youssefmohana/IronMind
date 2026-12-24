@@ -9,7 +9,7 @@ use crate::{cpu, interrupts, sched, user};
 use alloc::alloc::{alloc, dealloc, Layout};
 use core::arch::{asm, global_asm};
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned, MemoryType};
 
 const MAX_HELPERS: usize = 31;
@@ -169,6 +169,7 @@ static PARTS: AtomicUsize = AtomicUsize::new(0);
 static WORK: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 /// Helpers that are, or may be, working on a part.
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
+/// A bit for each helper core that sleeps and needs a wake-up to join shared work.
 static ASLEEP: AtomicU32 = AtomicU32::new(0);
 /// The task whose work it is, plus 1. 0 when there is none.
 static OWNER: AtomicUsize = AtomicUsize::new(0);
@@ -193,7 +194,7 @@ fn run(parts: usize, work: Work, beside: &mut dyn FnMut()) {
     NEXT.store(0, SeqCst);
     OPEN.store(COUNT.fetch_add(1, SeqCst) + 1, SeqCst);
     // Wake-ups are slow under virtualization, so only send them when needed.
-    if ASLEEP.load(SeqCst) > 0 {
+    if ASLEEP.load(SeqCst) != 0 {
         interrupts::wake_others();
     }
     beside();
@@ -213,6 +214,15 @@ fn close() {
     OPEN.store(0, SeqCst);
     while ACTIVE.load(SeqCst) > 0 {
         spin_loop();
+    }
+}
+
+/// `core` switches from its idle task to another one. It may have slept: without
+/// this it would count as asleep until that task ends, and all shared work until
+/// then would send every core a wake-up, which a virtual machine pays dearly for.
+pub fn got_task(core: usize) {
+    if ASLEEP.load(Relaxed) & 1 << core != 0 {
+        ASLEEP.fetch_and(!(1 << core), SeqCst);
     }
 }
 
@@ -269,7 +279,7 @@ pub fn share_program(entry: u64, argument: u64, stacks: u64, stack: u64) -> bool
     PARTS.store(STARTED.load(SeqCst) as usize, SeqCst);
     NEXT.store(0, SeqCst);
     OPEN.store(COUNT.fetch_add(1, SeqCst) + 1, SeqCst);
-    if ASLEEP.load(SeqCst) > 0 {
+    if ASLEEP.load(SeqCst) != 0 {
         interrupts::wake_others();
     }
     true
@@ -338,13 +348,13 @@ extern "win64" fn helper(core: u32) -> ! {
             ACTIVE.fetch_sub(1, SeqCst);
             idle_since = cpu::tsc();
         } else if cpu::micros_since(idle_since) > SPIN_US {
-            ASLEEP.fetch_add(1, SeqCst);
+            ASLEEP.fetch_or(1 << core, SeqCst);
             // Work that is opened from here on sends a wake-up, which stays
             // pending until interrupts are on.
             if matches!(OPEN.load(SeqCst), n if n == 0 || n == done) {
                 unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
             }
-            ASLEEP.fetch_sub(1, SeqCst);
+            ASLEEP.fetch_and(!(1 << core), SeqCst);
             idle_since = cpu::tsc();
         } else {
             // A tick that came meanwhile may switch to a task here: `sti` lets

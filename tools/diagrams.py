@@ -133,15 +133,15 @@ def boot() -> None:
 
 def model() -> None:
     s = Svg(980, 470, "How IronMind loads a language model and writes each token")
-    s.title("A language model answering", "Qwen2.5-Coder 0.5B: loaded in 0.7 s, then about 30 ms a token.")
-    s.panel(32, 92, 420, 340, BLUE, "LOADING · 0.7 s")
+    s.title("A language model answering", "Qwen2.5-Coder 0.5B: loaded in 0.36 s, then about 27 ms a token.")
+    s.panel(32, 92, 420, 340, BLUE, "LOADING · 0.36 s")
     load = [("NVMe reads", "8 × 512 KB per doorbell"), ("CRC-32 on every core", "PCLMULQDQ, 64 bytes a step"),
             ("Convert weights", "packed as in the file, all cores"), ("Model in 1 GB pages", "few TLB misses")]
     for i, (n, sub) in enumerate(load):
         s.chip(52, 128 + i * 74, 380, 56, n, sub, BLUE)
         if i < 3:
             s.arrow(242, 186 + i * 74, 242, 200 + i * 74)
-    s.panel(500, 92, 448, 340, TEAL, "EACH TOKEN · ~30 ms · up to 8 agents a pass")
+    s.panel(500, 92, 448, 340, TEAL, "EACH TOKEN · ~27 ms · up to 8 agents a pass")
     tok = [("24 layers", "attention and MLP, AVX2 on every core"), ("Vocabulary guess", "top 2 bits, a quarter of the bytes"),
            ("2,048 best rows", "scored exactly"), ("Sample", "from the 20 most likely")]
     for i, (n, sub) in enumerate(tok):
