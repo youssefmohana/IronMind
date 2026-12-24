@@ -184,7 +184,8 @@ Keep changes small, add a test, and bring numbers with speed claims. [CONTRIBUTI
 | [Shell, users and file rights](docs/shell.md) | [Roadmap and limits](docs/roadmap.md) |
 | [Teams of machines](docs/teams.md) | [Council report](docs/council-report.md) |
 | [Windows programs](docs/windows.md) | [Interface and speed plan](docs/interface-and-speed-plan.md) |
-| [العربية](docs/arabic.md) | [Contributing](CONTRIBUTING.md) |
+| [العربية](docs/arabic.md) | [Developer desktop plan](docs/developer-desktop-plan.md) |
+| [Contributing](CONTRIBUTING.md) | |
 
 ## Credits
 
