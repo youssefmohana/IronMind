@@ -208,7 +208,17 @@ OpenSSL is still faster, on one core:
 - [ ] Faster than Linux on one chat
 - [ ] Real PCs, with an installer
 - [ ] A second look at the security by someone else
-- [ ] GPUs, ARM64, and Rattle
+- [ ] ARM64, and Rattle
+
+**Next big step: GPUs, with [nvdriver](https://github.com/nvdriver/nvdriver).** It is an open NVIDIA driver for Linux, written in Rust, that runs the normal CUDA libraries. The plan is to run it in a tiny Linux of our own, made only for GPU work, while IronMind stays in charge:
+
+- [ ] Run CUDA through nvdriver in a small virtual machine, on one GTX 1650
+- [ ] Our own tiny Linux: a kernel, nvdriver, CUDA and one worker, nothing else
+- [ ] A GPU queue, so agents and training jobs share the card, each with a memory limit
+- [ ] IronMind starts that Linux itself, and restarts it if the driver crashes
+- [ ] Tune it until a model runs as fast as on a full Linux with NVIDIA's own driver
+
+None of this is built yet. [The GPU plan](docs/architecture.md#gpus-the-plan) has the goals and the risks.
 
 [Roadmap and limits](docs/roadmap.md) has the details and what does not work yet. The reasoning is in the [council report](docs/council-report.md), the [interface and speed plan](docs/interface-and-speed-plan.md), the [developer desktop plan](docs/developer-desktop-plan.md) and the [security and AI benchmarks](docs/security-and-ai-benchmarks.md).
 
