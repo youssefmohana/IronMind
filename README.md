@@ -76,7 +76,7 @@ You need Rust and QEMU, or only Docker. On Windows, run these inside WSL.
 
 - Signed apps ask before they touch a folder, the network or the model
 - A damaged or swapped model file is refused
-- `./iron bench security` attacks the system in more than 35 ways
+- `./iron bench security` attacks the system in more than 35 ways: [see the results](#under-attack)
 - Finished files survive a power cut
 
 </td><td width="56%"><img src="screenshots/review.png" alt="Review: what a program changed, waiting for a yes"></td></tr></table>
@@ -148,6 +148,49 @@ iron-4d03: done: loss 0.047, 255/256 correct
 | Start a plain program, not cut off | — | **0.7 ms** | 🔵 Linux |
 
 The same Rust code runs on both, on one laptop, and runs vary by 10 to 20%. Windows is not measured yet. [Benchmarks](docs/benchmarks.md) has the methods, the commands to repeat them, and how IronMind got faster round by round.
+
+## Under attack
+
+`./iron bench security` runs hostile programs against IronMind itself. **30 kinds of attack, 30 runs each: all 900 contained.** Only the attacking job ended, and the system kept running.
+
+| A program tries to | Contained | Prompt is back after |
+|---|---|---|
+| Touch the kernel's memory, or change its own code | **180 of 180** | 1.6 to 2.2 ms |
+| Use privileged instructions, or raise its rights | **300 of 300** | 1.6 to 1.9 ms |
+| Trick the kernel into using a forbidden address | **150 of 150** | 1.5 to 4.0 ms |
+| Overflow its stack | **60 of 60** | 1.6 to 2.1 ms |
+| Go over its memory limit | **30 of 30** | 4.2 ms |
+| Use up the kernel's own memory | **90 of 90** | 2.7 to 64.6 ms |
+| Read what an earlier program left behind | **30 of 30** | 6.6 ms |
+| Break the WebAssembly sandbox with a memory bomb or endless recursion | **60 of 60** | 1.5 to 1.6 ms |
+
+**A chat keeps going during an attack.** It writes 41.9 tokens/s alone, 40.7 beside 4 endless programs, and 32.8 beside 4 that flood the memory.
+
+<details>
+<summary><b>More results: fuzzing, cryptography against OpenSSL, and a 30-minute attack</b></summary>
+<br>
+
+| Test | Result |
+|---|---|
+| Windows calls with made-up arguments, 4,000 for each program | 300 of 300 programs ended alone |
+| Damaged input to every parser, 10 minutes each | No crash |
+| Random attacks for 30 minutes, 16,540 programs | No halt, 73 KB of kernel memory not returned |
+| Damaged model files, 8 kinds | 8 of 8 refused |
+| Forged and repeated team traffic | No false member got in |
+| Does the time of the cryptography give secrets away? | No sign of it: \|t\| is 2.5 at most, and 4.5 counts as a leak |
+| `unsafe` blocks without a written reason | 0 of 240 |
+
+OpenSSL is still faster, on one core:
+
+| | IronMind | OpenSSL |
+|---|---|---|
+| ChaCha20-Poly1305 | 1,021 MB/s | **2,465 MB/s** |
+| Ed25519 signatures checked | 5,678 a second | **9,988 a second** |
+| X25519 key agreements | 20,933 a second | **34,108 a second** |
+
+</details>
+
+**What this does not show.** These are the project's own attacks, run in virtual machines on one laptop. Linux contains attacks like these too, and has decades of outside review behind it. The cryptography is unaudited, no Spectre or Meltdown exploit was tried, and there is no signed boot or disk encryption yet. The [full report](docs/security-and-ai-benchmarks.md) lists every attack, what worked before it was fixed, and what remains.
 
 ## Where it goes next
 
