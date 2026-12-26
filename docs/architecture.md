@@ -104,11 +104,34 @@ sequenceDiagram
 
 ## GPUs: the plan
 
-NVIDIA's driver exists only for Linux and Windows, and CUDA does not run on other kernels. IronMind's answer is to keep the vendor's driver and put a wall around it.
+NVIDIA's driver exists only for Linux and Windows, and CUDA does not run on other kernels. IronMind's answer is to run a Linux driver in a small Linux of its own, and put a wall around it.
 
-<p align="center"><img src="../diagrams/gpu.svg" alt="GPU plan: IronMind jobs send whole steps to a GPU queue, a small Linux VM runs the NVIDIA driver, the GPU is passed through" width="900"></p>
+<p align="center"><img src="../diagrams/gpu.svg" alt="GPU plan: IronMind jobs send whole steps to a GPU queue, a small Linux VM runs nvdriver and CUDA, the GPU is passed through" width="900"></p>
 
 Jobs send whole steps through shared memory, IronMind keeps each job's GPU memory budget and place in the queue, and a crash in the driver takes down only its virtual machine. This is planned, not built.
+
+**The driver: [nvdriver](https://github.com/nvdriver/nvdriver).** It replaces the kernel part of NVIDIA's Linux driver with open code, mostly Rust without the standard library, and runs NVIDIA's own CUDA libraries unchanged. Its project reports CUDA results equal to the stock driver on a GTX 1650 inside a virtual machine, which is the card in the laptop IronMind is developed on. We have not run it yet.
+
+**The Linux around it** holds a kernel, nvdriver, the CUDA libraries and one worker that takes steps from the queue. No desktop, no shell and no network, so it starts fast, stays small and leaves little to attack.
+
+| Step | Work | Done when |
+|---|---|---|
+| **1 Try** | A Linux PC gives its GPU to a virtual machine that runs nvdriver | A matrix product and a chat give the same answers as with NVIDIA's driver, at 95% of its speed or more |
+| **2 Shrink** | Our own tiny Linux image | It is ready for work within 2 s, and uses at most 256 MB before CUDA starts |
+| **3 Queue** | Shared memory between IronMind and that Linux, both still under QEMU | Two jobs share the card, and one that goes over its memory limit ends alone |
+| **4 Host** | IronMind starts the virtual machine itself: VT-x, a second level of page tables, and the IOMMU | A driver crash leaves IronMind running, and the GPU works again within 5 s |
+| **5 Tune** | Large batches, pinned memory, no copies | A model on the GPU is level with a full Linux in repeated runs |
+
+The numbers are goals, not measurements.
+
+**Risks**
+
+- nvdriver is young. Its authors warn that a failed start can hang the machine or leave the GPU unusable until the power is cut, and advise trying it in a virtual machine first.
+- The GPU has to be passed through, which WSL2 cannot do. Step 1 needs Linux on the PC itself, and laptops do not always allow it.
+- CUDA and the GPU's firmware stay NVIDIA's closed files. IronMind would not ship them; you would install them yourself.
+- The Rust part is under the MIT licence, but its link to the Linux kernel declares the GPL. Running it in a separate Linux keeps the two apart.
+
+**Why not put nvdriver straight into IronMind's kernel?** Its Rust core might be portable, but CUDA itself needs Linux underneath, so there would be a driver and no CUDA. A driver bug could also take down the whole system.
 
 ## Folders
 

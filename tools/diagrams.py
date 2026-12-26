@@ -176,7 +176,7 @@ def jobs() -> None:
 
 def gpu() -> None:
     s = Svg(980, 370, "Plan for GPUs: IronMind schedules, a small Linux VM drives the card")
-    s.title("GPUs: the plan", "Keep the vendor's driver and put a wall around it. Planned, not built.")
+    s.title("GPUs: the plan", "A Linux driver in a small Linux of its own, behind a wall. Planned, not built.")
     s.panel(32, 92, 420, 236, TEAL, "IRONMIND")
     s.chip(52, 128, 180, 62, "Chat job", "GPU budget 4 GB", TEAL)
     s.chip(52, 226, 180, 62, "Training job", "GPU budget 8 GB", TEAL)
@@ -184,7 +184,7 @@ def gpu() -> None:
     s.arrow(234, 159, 280, 196, label="whole steps", label_at=(318, 160))
     s.arrow(234, 257, 280, 220)
     s.panel(512, 92, 230, 236, VIOLET, "SMALL LINUX VM")
-    s.chip(532, 176, 190, 62, "NVIDIA driver", "and CUDA", VIOLET)
+    s.chip(532, 176, 190, 62, "nvdriver", "and CUDA", VIOLET)
     s.arrow(434, 207, 530, 207, label="shared memory", label_at=(482, 192))
     s.chip(800, 176, 148, 62, "GPU", "IOMMU passthrough", AMBER)
     s.arrow(724, 207, 798, 207)

@@ -51,7 +51,7 @@ Each step needs the one before:
 - [x] **Packages:** `iron add`, `update`, `back` and `remove`, signed, with the rights each app asks for. There is no public list of packages yet.
 - [x] **Tasks on all processor cores:** jobs, shell sessions and user-mode programs run on every core, each core with its own timer, TSS and idle task, and spinlocks in place of turning interrupts off. Measured in QEMU (TCG, 4 cores): two `run spin` jobs each get 1.00 of a core, from the CPU column of `ps` against `uptime` over 6 seconds (with 1 core: 0.31 each, the desktop takes the rest). The math helpers now work only on cores that have no task.
 - [ ] **Real PCs:** partitions, HD Audio, an installer, and more of USB (keyboards and mice work already; hubs, hot-plug and USB disks do not yet).
-- [ ] **GPUs**, through a driver virtual machine, as [planned above](architecture.md#gpus-the-plan). The same virtual machine support would also let IronMind run a licensed Windows for Office.
+- [ ] **GPUs**, with [nvdriver](https://github.com/nvdriver/nvdriver) in a tiny Linux of our own, in [five steps](architecture.md#gpus-the-plan): try it, shrink the Linux, build the queue, start it from IronMind, tune it. The same virtual machine support would also let IronMind run a licensed Windows for Office.
 - [ ] **Other machines:** an ARM64 build, for ARM PCs and Apple Silicon Macs.
 - [ ] **Rattle:** convert the code base to Rattle, the verified Rust dialect, once it can build for bare metal (today it targets x86-64 Linux only).
 
