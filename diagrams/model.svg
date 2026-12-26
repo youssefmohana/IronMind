@@ -2,9 +2,9 @@
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a94ab"/></marker><filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6"/></filter></defs>
 <rect width="980" height="470" rx="16" fill="#0f1420"/>
 <text x="32" y="46" font-size="22" fill="#e8ecf4" font-weight="600" text-anchor="start">A language model answering</text>
-<text x="32" y="70" font-size="13" fill="#8a94ab" font-weight="400" text-anchor="start">Qwen2.5-Coder 0.5B: loaded in 0.36 s, then about 27 ms a token.</text>
+<text x="32" y="70" font-size="13" fill="#8a94ab" font-weight="400" text-anchor="start">Qwen2.5-Coder 0.5B: loaded in 0.33 s, then about 26 ms a token.</text>
 <rect x="32" y="92" width="420" height="340" rx="12" fill="#171e2e" stroke="#63b3ed" stroke-opacity="0.55"/>
-<text x="48" y="116" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">LOADING · 0.36 s</text>
+<text x="48" y="116" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">LOADING · 0.33 s</text>
 <rect x="52" y="128" width="380" height="56" rx="10" fill="#171e2e"/>
 <rect x="52" y="128" width="380" height="56" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
 <rect x="52" y="136" width="4" height="40" rx="2" fill="#63b3ed"/>
@@ -29,7 +29,7 @@
 <text x="66" y="375" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Model in 1 GB pages</text>
 <text x="66" y="392" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">few TLB misses</text>
 <rect x="500" y="92" width="448" height="340" rx="12" fill="#171e2e" stroke="#4fd1c5" stroke-opacity="0.55"/>
-<text x="516" y="116" font-size="12" fill="#4fd1c5" font-weight="600" text-anchor="start">EACH TOKEN · ~27 ms · up to 8 agents a pass</text>
+<text x="516" y="116" font-size="12" fill="#4fd1c5" font-weight="600" text-anchor="start">EACH TOKEN · ~26 ms · up to 8 agents a pass</text>
 <rect x="520" y="128" width="330" height="56" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
 <rect x="520" y="128" width="330" height="56" rx="10" fill="#171e2e"/>
 <rect x="520" y="128" width="330" height="56" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>

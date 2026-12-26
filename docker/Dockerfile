@@ -11,6 +11,10 @@ COPY bench bench
 COPY wasm wasm
 COPY pe pe
 COPY team team
+COPY seal seal
+COPY pack pack
+COPY panel panel
+COPY host host
 COPY rt rt
 COPY programs programs
 COPY fs fs

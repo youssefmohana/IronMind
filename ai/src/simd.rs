@@ -253,6 +253,7 @@ pub fn avx2() -> bool {
 #[allow(unused_unsafe)] // __cpuid became a safe function in newer toolchains
 fn avx2_usable() -> bool {
     use core::arch::x86_64::{__cpuid, __cpuid_count};
+    // SAFETY: reads what the processor is; `xgetbv` exists where OSXSAVE is set.
     unsafe {
         if __cpuid(0).eax < 7 {
             return false;
@@ -295,6 +296,7 @@ mod tests {
                 // Small integers are exact, so fused and separate rounding agree.
                 let src: Vec<f32> = (0..n).map(|i| i as f32).collect();
                 let mut dst = vec![1.0f32; n + 1];
+                // SAFETY: both have at least `n` numbers.
                 unsafe { k(dst.as_mut_ptr(), src.as_ptr(), n, &3.0) };
                 for i in 0..n {
                     assert_eq!(dst[i], 1.0 + 3.0 * i as f32);

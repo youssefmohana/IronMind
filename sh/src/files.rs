@@ -355,6 +355,15 @@ pub fn rm(run: &mut Run, args: &[String]) -> Res {
     if o.rest.is_empty() && !o.has('f') {
         return Err("give it a file name".into());
     }
+    if deep {
+        return run.whole("rm", |run| delete(run, args));
+    }
+    delete(run, args)
+}
+
+fn delete(run: &mut Run, args: &[String]) -> Res {
+    let o = run.options(args, "rRfv")?;
+    let deep = o.has('r') || o.has('R');
     for f in &o.rest {
         let full = run.path(f);
         if full == "/" {
@@ -425,6 +434,14 @@ pub fn mv(run: &mut Run, args: &[String]) -> Res {
 const COPY: usize = 32 << 20;
 
 pub fn cp(run: &mut Run, args: &[String]) -> Res {
+    let o = run.options(args, "rRafnv")?;
+    if o.has('r') || o.has('R') || o.has('a') {
+        return run.whole("cp", |run| copy(run, args));
+    }
+    copy(run, args)
+}
+
+fn copy(run: &mut Run, args: &[String]) -> Res {
     let o = run.options(args, "rRafnv")?;
     let deep = o.has('r') || o.has('R') || o.has('a');
     let Some((to, from)) = o.rest.split_last().filter(|(_, f)| !f.is_empty()) else {

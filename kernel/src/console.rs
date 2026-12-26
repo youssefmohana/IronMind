@@ -25,6 +25,9 @@ pub struct Framebuffer {
     pub bgr: bool,
 }
 
+// SAFETY: the screen's memory is the same for every core.
+unsafe impl Send for Framebuffer {}
+
 pub struct Console {
     fb: Option<Framebuffer>,
     cells: [[u8; MAX_COLS]; MAX_ROWS],
@@ -127,6 +130,7 @@ impl Console {
         self.cells = [[b' '; MAX_COLS]; MAX_ROWS];
         if let Some(f) = &self.fb {
             for i in 0..f.stride * f.height {
+                // SAFETY: inside the picture, whose size the firmware gave.
                 unsafe { f.base.add(i).write_volatile(0) };
             }
         }
@@ -139,6 +143,8 @@ impl Console {
             for px in 0..CELL_W {
                 let on = glyph[py / 2] >> px & 1 == 1;
                 let at = (y * CELL_H + py) * f.stride + x * CELL_W + px;
+                // SAFETY: `x` and `y` are inside the text's grid, which `init` made to fit the
+                // picture.
                 unsafe { f.base.add(at).write_volatile(if on { 0x00D0D0D0 } else { 0 }) };
             }
         }

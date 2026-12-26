@@ -1,5 +1,6 @@
 //! Software drawing into a pixel buffer. Integer math only.
 
+use crate::wallpaper::Backdrop;
 use alloc::{string::String, vec, vec::Vec};
 
 /// 0x00RRGGBB
@@ -28,6 +29,30 @@ impl Rect {
     }
     pub fn inset(&self, d: i32) -> Rect {
         Rect::new(self.x + d, self.y + d, (self.w - 2 * d).max(0), (self.h - 2 * d).max(0))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+    /// The smallest rectangle around both.
+    pub fn around(&self, o: Rect) -> Rect {
+        if self.is_empty() || o.is_empty() {
+            return if self.is_empty() { o } else { *self };
+        }
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
+    /// What `o` leaves of this, as up to four rectangles.
+    pub fn without(&self, o: Rect) -> [Rect; 4] {
+        let o = self.intersect(o);
+        if o.is_empty() {
+            return [*self, Rect::default(), Rect::default(), Rect::default()];
+        }
+        [
+            Rect::new(self.x, self.y, self.w, o.y - self.y),
+            Rect::new(self.x, o.bottom(), self.w, self.bottom() - o.bottom()),
+            Rect::new(self.x, o.y, o.x - self.x, o.h),
+            Rect::new(o.right(), o.y, self.right() - o.right(), o.h),
+        ]
     }
     pub fn intersect(&self, o: Rect) -> Rect {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
@@ -241,21 +266,31 @@ impl Canvas {
     pub fn halo(&mut self, r: Rect, size: i32, strength: i32, color: Color) {
         let inner = r.inset(8);
         let outer = r.inset(-size).intersect(self.clip);
+        if outer.is_empty() {
+            return;
+        }
         let reach = size + 8;
+        // Times a fraction in 65536ths: a division for each pixel takes far longer.
+        let part = strength * 65536 / (reach * reach);
         for y in outer.y..outer.bottom() {
             let dy = (inner.y - y).max(y - inner.bottom() + 1).max(0);
-            let mut x = outer.x;
-            while x < outer.right() {
-                if x == inner.x && dy == 0 {
-                    x = inner.right();
-                    continue;
+            let row = self.row_mut(y);
+            let mut some = |from: i32, to: i32| {
+                let (from, to) = (from.max(outer.x), to.min(outer.right()));
+                for x in from..to.max(from) {
+                    let dx = (inner.x - x).max(x - inner.right() + 1).max(0);
+                    let left = reach * reach - dx * dx - dy * dy;
+                    if left > 0 {
+                        let p = &mut row[x as usize];
+                        *p = mix(*p, color, (left * part >> 16) as u32);
+                    }
                 }
-                let dx = (inner.x - x).max(x - inner.right() + 1).max(0);
-                let left = reach * reach - dx * dx - dy * dy;
-                if left > 0 {
-                    self.set(x, y, color, (strength * left / (reach * reach)) as u32);
-                }
-                x += 1;
+            };
+            if dy == 0 {
+                some(outer.x, inner.x);
+                some(inner.right(), outer.right());
+            } else {
+                some(outer.x, outer.right());
             }
         }
     }
@@ -270,14 +305,20 @@ impl Canvas {
             s
         };
         let mut x = x;
-        let visible = y < self.clip.bottom() && y + font.height() > self.clip.y;
+        // Marks and tails may reach a little over and under the line.
+        let visible = y - font.height() < self.clip.bottom() && y + 2 * font.height() > self.clip.y;
         for c in s.chars() {
-            let near = visible && x < self.clip.right() && x + 2 * font.height() > self.clip.x;
+            let near = visible && x - font.height() < self.clip.right() && x + 2 * font.height() > self.clip.x;
             let Some(g) = font.data().and_then(|data| Font::find(data, c)) else { continue };
             if near && g.w > 0 {
-                for (gy, row) in g.pixels.chunks_exact(g.w).enumerate().take(g.h) {
-                    for (gx, &v) in row.iter().enumerate().filter(|(_, v)| **v > 0) {
-                        self.set(x + g.left + gx as i32, y + g.top + gy as i32, color, v as u32 + (v >> 7) as u32);
+                let (left, top) = (x + g.left, y + g.top);
+                let seen = Rect::new(left, top, g.w as i32, g.h as i32).intersect(self.clip);
+                let rows = if seen.is_empty() { 0..0 } else { seen.y..seen.bottom() };
+                for y in rows {
+                    let from = (y - top) as usize * g.w + (seen.x - left) as usize;
+                    let row = &mut self.row_mut(y)[seen.x as usize..seen.right() as usize];
+                    for (p, &v) in row.iter_mut().zip(&g.pixels[from..]).filter(|(_, v)| **v > 0) {
+                        *p = mix(*p, color, v as u32 + (v >> 7) as u32);
                     }
                 }
             }
@@ -365,20 +406,24 @@ impl Canvas {
 
     /// Frosted glass: the picture `below` (as large as the canvas), tinted, in a
     /// rectangle with round corners.
-    pub fn glass(&mut self, r: Rect, radius: i32, below: &[Color], tint: Color, strength: u32) {
+    pub fn glass(&mut self, r: Rect, radius: i32, below: &Backdrop, tint: Color, strength: u32) {
+        let strength = strength.max(crate::theme::theme().glass);
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         let area = r.intersect(self.clip);
+        let mut samples = Vec::new();
+        let mut line = vec![0; if radius > 0 { area.w as usize } else { 0 }];
         for y in area.y..area.bottom() {
             let dy = (y - r.y).min(r.bottom() - 1 - y);
-            let row = (y * self.w) as usize;
-            for x in area.x..area.right() {
+            below.samples(y as usize, area.x as usize, area.w as usize, &mut samples, |c| mix(c, tint, strength));
+            let row = &mut self.px[(y * self.w) as usize..][area.x as usize..area.right() as usize];
+            if dy >= radius {
+                Backdrop::stretch(&samples, area.x as usize, row);
+                continue;
+            }
+            Backdrop::stretch(&samples, area.x as usize, &mut line);
+            for ((p, &c), x) in row.iter_mut().zip(&line).zip(area.x..) {
                 let dx = (x - r.x).min(r.right() - 1 - x);
-                let cover = if dx < radius && dy < radius { corner_cover(radius, dx, dy) } else { 256 };
-                if cover > 0 {
-                    let i = row + x as usize;
-                    let c = mix(below[i], tint, strength);
-                    self.px[i] = if cover == 256 { c } else { mix(self.px[i], c, cover) };
-                }
+                *p = if dx < radius { mix(*p, c, corner_cover(radius, dx, dy)) } else { c };
             }
         }
     }
@@ -429,7 +474,7 @@ impl Canvas {
         let area = Rect::new(cx - outer - 1, cy - outer - 1, 2 * outer + 3, 2 * outer + 3).intersect(self.clip);
         let (far, near) = ((outer + 1) as i64, (inner - 1) as i64);
         // Pixels this far inside the band are fully covered, with no square root needed.
-        let solid = ((inner * 16 + 8).max(0) as i64, (outer * 16 - 8).max(0) as i64);
+        let solid = ((inner * 16 + 8).max(0) as u32, (outer * 16 - 8).max(0) as u32);
         let solid = (solid.0 * solid.0, solid.1 * solid.1);
         let whole = span == 3600 && colors.0 == colors.1;
         for y in area.y..area.bottom() {
@@ -447,7 +492,7 @@ impl Canvas {
             for x in xs.chain(if hole < 0 { 0..0 } else { right }) {
                 let dx = x - cx;
                 // Distance in sixteenths of a pixel, squared.
-                let d2 = ((dx * dx + dy * dy) as i64) << 8;
+                let d2 = ((dx * dx + dy * dy) as u32) << 8;
                 let cover = if d2 >= solid.0 && d2 <= solid.1 {
                     16
                 } else {
@@ -503,14 +548,15 @@ impl Canvas {
 /// The direction from the origin to (dx, dy) on the screen, in tenths of a degree
 /// clockwise from straight up. Good to about a fifth of a degree.
 pub fn angle(dx: i32, dy: i32) -> i32 {
-    let (x, y) = (dx as i64, -dy as i64);
+    // 32 bits, since dividing 64 bits takes several times as long.
+    let (x, y) = (dx, -dy);
     let (ax, ay) = (x.abs(), y.abs());
     if ax == 0 && ay == 0 {
         return 0;
     }
     let (small, large) = if ax < ay { (ax, ay) } else { (ay, ax) };
     let z = small * 1024 / large;
-    let a = ((450 * z + 156 * z * (1024 - z) / 1024) / 1024) as i32;
+    let a = (450 * z + 156 * z * (1024 - z) / 1024) / 1024;
     let from_up = if ax < ay { a } else { 900 - a };
     match (x >= 0, y >= 0) {
         (true, true) => from_up,

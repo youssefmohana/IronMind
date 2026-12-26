@@ -1,7 +1,8 @@
 //! The calculator. Takes whole expressions such as `2 + 3 × (4 − 1)`.
 
+use crate::theme::theme;
 use crate::canvas::{Font, Rect};
-use crate::desktop::{theme, Action, Ui};
+use crate::desktop::{Action, Ui};
 use crate::Key;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -97,7 +98,7 @@ impl Calculator {
     pub fn draw(&self, ui: &mut Ui, area: Rect) {
         let r = area.inset(14);
         let display = Rect::new(r.x, r.y, r.w, 96);
-        ui.canvas.round(display, 10, theme::WELL);
+        ui.canvas.round(display, 10, theme().well);
         let right = display.right() - 14;
         let room = display.w - 28;
         // While typing, the line above shows the result so far.
@@ -106,7 +107,7 @@ impl Calculator {
             _ => self.above.clone(),
         };
         let above = Font::Regular.fit(&above, room);
-        ui.canvas.text(right - Font::Regular.width(&above), display.y + 14, &above, theme::DIM, Font::Regular);
+        ui.canvas.text(right - Font::Regular.width(&above), display.y + 14, &above, theme().dim, Font::Regular);
         let text = if self.input.is_empty() { "0".into() } else { pretty(&self.input) };
         // The end of a long line is what matters.
         let font = if Font::Large.width(&text) > room { Font::Bold } else { Font::Large };
@@ -116,7 +117,7 @@ impl Calculator {
             c.next();
             shown = c.as_str();
         }
-        ui.canvas.text(right - font.width(shown), display.bottom() - 18 - font.height(), shown, theme::TEXT, font);
+        ui.canvas.text(right - font.width(shown), display.bottom() - 18 - font.height(), shown, theme().text, font);
 
         let top = display.bottom() + 12;
         let (w, h) = ((r.w - 24) / 4, (r.bottom() - top - 32) / 5);
@@ -126,9 +127,9 @@ impl Calculator {
                 let action = Action::Digit(key);
                 let hover = ui.hovers(action);
                 let (fill, color) = match key {
-                    '=' => (if hover { theme::ACCENT_HOVER } else { theme::ACCENT }, 0xFFFFFF),
-                    '0'..='9' | '.' => (if hover { theme::BUTTON_HOVER } else { theme::BUTTON }, theme::TEXT),
-                    _ => (if hover { theme::BUTTON } else { theme::CARD }, theme::ACCENT_HOVER),
+                    '=' => (if hover { theme().accent_hover } else { theme().accent }, theme().on_accent),
+                    '0'..='9' | '.' => (if hover { theme().button_hover } else { theme().button }, theme().text),
+                    _ => (if hover { theme().button } else { theme().card }, theme().accent_hover),
                 };
                 ui.canvas.round(b, 9, fill);
                 let (cx, cy) = (b.x + b.w / 2, b.y + b.h / 2);

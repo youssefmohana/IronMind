@@ -7,4 +7,5 @@ license = "MIT OR Apache-2.0"
 description = "How IronMind machines find, trust and call each other. no_std, testable on the host."
 
 [dependencies]
+seal = { path = "../seal" }
 sh = { path = "../sh" }

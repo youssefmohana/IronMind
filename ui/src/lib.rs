@@ -8,14 +8,25 @@ extern crate alloc;
 
 mod apps;
 pub mod arabic;
+mod builds;
 mod calculator;
 pub mod canvas;
 mod chat;
 mod clock;
+mod deck;
 mod desktop;
+mod editor;
 mod files;
+mod inspector;
+mod map;
 mod music;
+mod panel;
+mod review;
+mod syntax;
+mod tabs;
 mod terminal;
+pub mod theme;
+mod tiles;
 mod wallpaper;
 mod widgets;
 
@@ -24,6 +35,34 @@ pub use desktop::Desktop;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+impl Arrow {
+    /// The key alone.
+    pub fn key(self) -> Key {
+        match self {
+            Arrow::Up => Key::Up,
+            Arrow::Down => Key::Down,
+            Arrow::Left => Key::Left,
+            Arrow::Right => Key::Right,
+            Arrow::Home => Key::Home,
+            Arrow::End => Key::End,
+            Arrow::PageUp => Key::PageUp,
+            Arrow::PageDown => Key::PageDown,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -51,6 +90,15 @@ pub enum Key {
     Menu,
     /// Ctrl with a letter, in lower case. Ctrl+S is `Save`.
     Ctrl(u8),
+    /// An arrow with Shift or Ctrl held.
+    Held { arrow: Arrow, shift: bool, ctrl: bool },
+    /// The Windows key with an arrow: go to the window on that side, or put the front
+    /// window there where windows do not share the screen.
+    Snap(Arrow),
+    /// The same with Shift: the front window changes places.
+    Shift(Arrow),
+    /// The Windows key with another key, in lower case, `\n` for Enter. True with Shift.
+    Super(char, bool),
     /// Alt+Shift: switch the keyboard between English and Arabic.
     Layout,
 }
@@ -109,6 +157,26 @@ pub struct JobRow {
     pub cpu_ms: u32,
     /// Queued or running.
     pub active: bool,
+    /// What it ended with.
+    pub said: String,
+}
+
+/// Changes to files that wait for a yes, as `review` lists them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldRow {
+    pub id: u32,
+    /// The command that made them.
+    pub name: String,
+    pub changes: usize,
+}
+
+/// A path that differs, with its size before and after, if it was there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangeRow {
+    pub path: String,
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+    pub dir: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +264,108 @@ impl Scores {
             self.len += 1;
         }
     }
+}
+
+/// How an agent that uses the loaded model is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentState {
+    #[default]
+    Waiting,
+    Working,
+    Paused,
+    Done,
+    /// Somebody stopped it, or its model.
+    Stopped,
+    /// The model had no memory left for it.
+    Full,
+}
+
+impl AgentState {
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentState::Waiting => "waiting",
+            AgentState::Working => "working",
+            AgentState::Paused => "paused",
+            AgentState::Done => "done",
+            AgentState::Stopped => "stopped",
+            AgentState::Full => "full",
+        }
+    }
+    pub fn active(self) -> bool {
+        matches!(self, AgentState::Waiting | AgentState::Working | AgentState::Paused)
+    }
+}
+
+/// An agent on the Deck.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentCard {
+    pub state: AgentState,
+    /// 1, 2 or 4: its part of the model when there is not enough for all.
+    pub share: u32,
+    pub tokens: u32,
+    /// Tokens per second times 10, now.
+    pub speed: u32,
+    pub question: String,
+    /// The answer, or its end. It can stop in the middle of a character.
+    pub answer: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentOrder {
+    Share(u32),
+    Pause,
+    Resume,
+    Stop,
+}
+
+/// Windows of sandboxed apps at a time.
+pub const GUESTS: usize = 4;
+
+/// What a sandboxed app wants to do and may not yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Question {
+    pub id: u32,
+    pub job: u32,
+    pub app: String,
+    /// "read /docs; what it writes there waits for your yes"
+    pub wants: String,
+    /// What its author says about it.
+    pub why: String,
+    /// It would change files at once.
+    pub direct: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    No,
+    Once,
+    Always,
+}
+
+/// What a sandboxed app was allowed and did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppReport {
+    pub job: u32,
+    pub app: String,
+    pub user: String,
+    pub rights: Vec<(String, bool)>,
+    /// (call, how often, how often it was refused)
+    pub calls: Vec<(&'static str, u64, u64)>,
+    pub active: bool,
+}
+
+/// A project on the Build Board.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BuildRow {
+    pub project: String,
+    /// "build" or "test", the last one or the one that runs.
+    pub what: &'static str,
+    pub running: bool,
+    pub ok: Option<bool>,
+    /// Milliseconds of the last ones, the newest last.
+    pub times: Vec<u32>,
+    /// (file, line, what) of the first thing that is wrong.
+    pub problem: Option<(String, usize, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,6 +519,67 @@ pub trait System {
     /// Start a new conversation.
     fn chat_forget(&mut self);
 
+    /// The agents, oldest first, with at most `tail` bytes of each answer.
+    fn agents(&self, _into: &mut Vec<AgentCard>, _tail: usize) {}
+    /// Start an agent with a question.
+    fn agent_ask(&mut self, _question: &str) -> Result<(), String> {
+        Err("no agents here".into())
+    }
+    fn agent(&mut self, _i: usize, _what: AgentOrder) -> Result<(), String> {
+        Err("no agents here".into())
+    }
+
+    /// Changes that wait for a yes.
+    fn held(&self) -> Vec<HeldRow> {
+        Vec::new()
+    }
+    fn changes(&self, _id: u32) -> Result<Vec<ChangeRow>, String> {
+        Ok(Vec::new())
+    }
+    /// A file as held changes have it, or as it was when they began.
+    fn read_held(&self, _id: u32, _before: bool, path: &str, _limit: usize) -> Result<Vec<u8>, String> {
+        Err(alloc::format!("{path}: no changes are held"))
+    }
+    /// Make them real: all or none. Returns how many.
+    fn accept(&mut self, _id: u32) -> Result<usize, String> {
+        Err("no changes are held".into())
+    }
+    /// Drop all of them, or only those at `path`.
+    fn discard(&mut self, _id: u32, _path: Option<&str>) -> Result<(), String> {
+        Err("no changes are held".into())
+    }
+    /// (job, version) of each window that a sandboxed app shows.
+    fn guests(&self) -> Vec<(u32, u64)> {
+        Vec::new()
+    }
+    /// What is in it, as the `panel` crate writes it.
+    fn guest_list(&self, _job: u32) -> Vec<u8> {
+        Vec::new()
+    }
+    /// What a person did there.
+    fn guest_event(&mut self, _job: u32, _event: Vec<u8>) {}
+    /// What apps ask to be allowed, the oldest first.
+    fn questions(&self) -> Vec<Question> {
+        Vec::new()
+    }
+    fn answer(&mut self, _id: u32, _answer: Allow) -> Result<(), String> {
+        Ok(())
+    }
+    /// What apps did, the newest first.
+    fn reports(&self) -> Vec<AppReport> {
+        Vec::new()
+    }
+
+    /// Projects that were built, the newest first.
+    fn builds(&self) -> Vec<BuildRow> {
+        Vec::new()
+    }
+
+    /// The folder of the user, where the desktop keeps how it was arranged.
+    fn home(&self) -> String {
+        "/".into()
+    }
+
     /// (used, total) bytes, or `None` without a usable disk.
     fn disk_usage(&self) -> Option<(u64, u64)>;
     fn list(&self, folder: &str) -> Result<Vec<FileRow>, String>;
@@ -358,4 +589,57 @@ pub trait System {
     fn make_dir(&mut self, path: &str) -> Result<(), String>;
     /// Deletes a file or an empty folder.
     fn remove(&mut self, path: &str) -> Result<(), String>;
+    fn rename(&mut self, _from: &str, _to: &str) -> Result<(), String> {
+        Err("files cannot be renamed here".into())
+    }
+    /// The paths of all files in and below a folder.
+    fn names(&self, _folder: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Put a question to the model without a conversation. Returns its number.
+    fn wonder(&mut self, _question: &str) -> Result<usize, String> {
+        Err("no language model is loaded, load one in Chat".into())
+    }
+    /// The answer so far, and whether that is all of it.
+    fn thought(&self, _number: usize) -> Result<(String, bool), String> {
+        Err("there is no such question".into())
+    }
+    fn stop_wondering(&mut self, _number: usize) {}
+    /// Bytes that a model in this file needs, and the most a job can get now.
+    fn model_needs(&self, _path: &str) -> Option<(usize, usize)> {
+        None
+    }
+}
+
+/// A question to the model whose answer comes later, for a part of a window.
+#[derive(Default)]
+pub(crate) struct Wondering(Option<(usize, u64)>);
+
+impl Wondering {
+    /// `patience` milliseconds later, no answer is wanted any more.
+    pub fn ask(&mut self, question: &str, patience: u64, sys: &mut impl System) -> Result<(), String> {
+        let number = sys.wonder(question)?;
+        self.0 = Some((number, sys.stats().uptime_ms + patience));
+        Ok(())
+    }
+    pub fn waits(&self) -> bool {
+        self.0.is_some()
+    }
+    pub fn stop(&mut self) {
+        self.0 = None;
+    }
+    /// The answer, once it is complete or `enough` of it is there.
+    pub fn poll(&mut self, sys: &mut impl System, enough: impl Fn(&str) -> bool) -> Option<Result<String, String>> {
+        let (number, until) = self.0?;
+        let done = match sys.thought(number) {
+            Ok((text, all)) if all || enough(&text) => Ok(text),
+            Ok(_) if sys.stats().uptime_ms < until => return None,
+            Ok(_) => Err("the model took too long".into()),
+            Err(e) => Err(e),
+        };
+        sys.stop_wondering(number);
+        self.0 = None;
+        Some(done)
+    }
 }

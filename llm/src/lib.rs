@@ -12,6 +12,7 @@ pub use gguf::{memory_needed, Source};
 pub use ops::{Matrix, Quantized, BLOCK};
 
 use ai::tensor::Rng;
+use alloc::string::String;
 use alloc::vec::Vec;
 use gguf::{read_header, Stream};
 use model::{Model, BATCH};
@@ -23,7 +24,7 @@ const SYSTEM: &str = "You are a helpful assistant.";
 /// Recent tokens that are less likely to be repeated.
 const MEMORY: usize = 64;
 /// Most tokens guessed ahead per pass.
-const DRAFTS: usize = 4;
+const DRAFTS: usize = BATCH - 1;
 
 /// A clock in microseconds, from any fixed time.
 pub type Clock = fn() -> u64;
@@ -140,6 +141,60 @@ impl Talk {
     }
 }
 
+/// Who asks for several agents, hears their answers and shares the model between
+/// them, see `Chat::serve`.
+pub trait Agents {
+    /// The number and question of an agent that wants to join, if there is one. Asked
+    /// before every pass until it says None.
+    fn next(&mut self) -> Option<(usize, String)>;
+    /// An agent's share of the passes: 1, 2 or 4, or 0 while it is paused.
+    fn share(&mut self, _id: usize) -> u32 {
+        1
+    }
+    /// Part of an agent's answer. False stops it.
+    fn text(&mut self, id: usize, bytes: &[u8]) -> bool;
+    fn ended(&mut self, id: usize, end: End);
+}
+
+struct Agent {
+    id: usize,
+    talk: Talk,
+    prompt: Vec<u32>,
+    /// The token chosen last, not yet shown or fed.
+    next: u32,
+    /// Grows by `COST` / share for each token.
+    used: u64,
+    over: bool,
+}
+
+/// What a token costs an agent with one share.
+const COST: u64 = 4;
+
+/// Who gets the next pass, and what it costs each: those who had the least for their
+/// share. Up to `BATCH` agents fit in one, and with more than that every pass is full.
+/// With fewer, those that are ahead wait, which costs speed in all.
+///
+/// Nobody can get more than one token per pass, or any while paused. What an agent could
+/// not use is not saved up for later.
+fn turn(agents: &mut [Agent], mut share: impl FnMut(usize) -> u32) -> Vec<(usize, u64)> {
+    let most = agents.iter().map(|a| a.used).max().unwrap_or(0);
+    agents.iter_mut().for_each(|a| a.used = a.used.max(most.saturating_sub(2 * COST)));
+    let mut ready: Vec<(usize, u64)> = Vec::with_capacity(agents.len());
+    for (i, a) in agents.iter().enumerate() {
+        match share(a.id) {
+            0 => {}
+            n => ready.push((i, (COST / n as u64).max(1))),
+        }
+    }
+    let Some(least) = ready.iter().map(|&(i, _)| agents[i].used).min() else { return ready };
+    if ready.len() <= BATCH {
+        ready.retain(|&(i, _)| agents[i].used < least + COST);
+    }
+    ready.sort_by_key(|&(i, _)| agents[i].used);
+    ready.truncate(BATCH);
+    ready
+}
+
 /// Tokens fed one after another from `position` on, in memory `slot`.
 fn places(slot: usize, position: usize) -> [(usize, usize); BATCH] {
     core::array::from_fn(|j| (slot, position + j))
@@ -188,6 +243,7 @@ impl Chat {
 
     /// Forget the conversation.
     pub fn reset(&mut self) {
+        self.model.release(self.talk.slot);
         self.talk.position = 0;
         self.talk.history.clear();
         self.talk.recent.clear();
@@ -329,108 +385,144 @@ impl Chat {
         }
     }
 
-    /// Answers each question in a new conversation of its own, all at the same
-    /// time: one pass over the weights moves up to `BATCH` of them on by a token,
-    /// so the weights are read once for all of them. Each answer is exactly what a
-    /// new `Chat` with these settings and `seed` gives for its question. `step(i, text)` gets
-    /// part of answer i and returns false to stop that one. Forgets this chat's own
-    /// conversation.
-    pub fn ask_all(&mut self, questions: &[&str], seed: u64, mut step: impl FnMut(usize, &[u8]) -> bool) -> Vec<End> {
-        let n = questions.len();
-        self.model.set_talks(n);
-        let mut talks: Vec<Talk> = (0..n).map(|slot| Talk::new(slot, seed)).collect();
-        let (mut ends, mut next) = (alloc::vec![None; n], alloc::vec![0; n]);
-        let mut prompts = Vec::with_capacity(n);
-        for (i, q) in questions.iter().enumerate() {
-            core::mem::swap(&mut self.talk, &mut talks[i]);
-            self.reset();
-            let prompt = self.prompt(q);
-            if prompt.is_none() {
-                ends[i] = Some(End::Full);
+    /// Answers each question in a new conversation of its own, all at the same time,
+    /// see `serve`. `step(i, text)` gets the parts of answer `i` and returns false to
+    /// stop it.
+    pub fn ask_all(&mut self, questions: &[&str], seed: u64, step: impl FnMut(usize, &[u8]) -> bool) -> Vec<End> {
+        struct List<'a, F>(core::iter::Enumerate<core::slice::Iter<'a, &'a str>>, Vec<End>, F);
+        impl<F: FnMut(usize, &[u8]) -> bool> Agents for List<'_, F> {
+            fn next(&mut self) -> Option<(usize, String)> {
+                self.0.next().map(|(i, q)| (i, String::from(*q)))
             }
-            prompts.push(prompt.unwrap_or_default());
-            core::mem::swap(&mut self.talk, &mut talks[i]);
-        }
-        let waiting: Vec<usize> = (0..n).filter(|&i| ends[i].is_none()).collect();
-        self.read_all(&waiting, &prompts, &mut talks);
-        // The last token of each prompt gives the scores for the first of the answer.
-        for group in waiting.chunks(BATCH) {
-            let fed: Vec<(usize, u32)> = group.iter().map(|&i| (i, prompts[i][prompts[i].len() - 1])).collect();
-            self.advance(&fed, &mut talks, &mut next);
-        }
-        loop {
-            let waiting: Vec<usize> = (0..n).filter(|&i| ends[i].is_none()).collect();
-            if waiting.is_empty() {
-                break;
+            fn text(&mut self, i: usize, bytes: &[u8]) -> bool {
+                (self.2)(i, bytes)
             }
-            for group in waiting.chunks(BATCH) {
-                let mut fed = Vec::new();
-                for &i in group {
-                    core::mem::swap(&mut self.talk, &mut talks[i]);
-                    let token = next[i];
-                    ends[i] = if self.is_end(token) {
-                        self.close();
-                        Some(End::Finished)
-                    } else {
-                        let go_on = step(i, self.tokenizer.bytes(token));
-                        self.remember(token);
-                        if self.talk.position == self.model.context {
-                            Some(End::Full)
-                        } else if !go_on {
-                            Some(End::Stopped)
-                        } else {
-                            fed.push((i, token));
-                            None
-                        }
-                    };
-                    core::mem::swap(&mut self.talk, &mut talks[i]);
-                }
-                if !fed.is_empty() {
-                    self.advance(&fed, &mut talks, &mut next);
-                }
+            fn ended(&mut self, i: usize, end: End) {
+                self.1[i] = end;
             }
         }
-        self.model.set_talks(1);
-        self.talk = Talk::new(0, self.settings.seed);
-        self.reset();
-        ends.into_iter().map(|e| e.unwrap_or(End::Finished)).collect()
+        let mut list = List(questions.iter().enumerate(), alloc::vec![End::Finished; questions.len()], step);
+        self.serve(seed, &mut list);
+        list.1
     }
 
-    /// Reads all of the prompts but their last tokens, for the talks listed. What all
-    /// of them start with is read once and copied; the rest shares passes.
-    fn read_all(&mut self, waiting: &[usize], prompts: &[Vec<u32>], talks: &mut [Talk]) {
-        let Some((&first, others)) = waiting.split_first() else { return };
-        let same = |i: usize| prompts[first].iter().zip(&prompts[i]).take_while(|(a, b)| a == b).count().min(prompts[i].len() - 1);
-        let shared = waiting.iter().map(|&i| same(i)).min().unwrap_or(0);
+    /// Answers agents, each in a new conversation of its own: one pass over the weights
+    /// moves up to `BATCH` of them on by a token, so the weights are read once for all of
+    /// them. Each answer is exactly what a new `Chat` with these settings and `seed` gives
+    /// for its question. Agents may join at any time; it ends when none is left. The
+    /// conversation before is forgotten, and a new one starts afterwards.
+    pub fn serve(&mut self, seed: u64, host: &mut impl Agents) {
+        self.reset();
+        let mut agents: Vec<Agent> = Vec::new();
+        loop {
+            let mut new = Vec::new();
+            while let Some((id, question)) = host.next() {
+                match self.join(id, &question, seed, &agents, &new) {
+                    Some(agent) => new.push(agent),
+                    None => host.ended(id, End::Full),
+                }
+            }
+            if !new.is_empty() {
+                self.read_all(&mut new);
+                agents.append(&mut new);
+            }
+            if agents.is_empty() {
+                break;
+            }
+            let group = turn(&mut agents, |id| host.share(id));
+            let mut fed = Vec::with_capacity(BATCH);
+            for &(i, cost) in &group {
+                let token = agents[i].next;
+                agents[i].used += cost;
+                core::mem::swap(&mut self.talk, &mut agents[i].talk);
+                let end = if self.is_end(token) {
+                    Some(End::Finished)
+                } else {
+                    let go_on = host.text(agents[i].id, self.tokenizer.bytes(token));
+                    self.remember(token);
+                    if !go_on {
+                        Some(End::Stopped)
+                    } else if !self.model.reserve(self.talk.slot, self.talk.position + 1) {
+                        Some(End::Full)
+                    } else {
+                        None
+                    }
+                };
+                core::mem::swap(&mut self.talk, &mut agents[i].talk);
+                match end {
+                    None => fed.push((i, token)),
+                    Some(end) => {
+                        self.model.release(agents[i].talk.slot);
+                        host.ended(agents[i].id, end);
+                        agents[i].over = true;
+                    }
+                }
+            }
+            if !fed.is_empty() {
+                self.advance(&fed, &mut agents);
+            }
+            agents.retain(|a| !a.over);
+        }
+        self.talk = Talk::new(0, self.settings.seed);
+        self.reset();
+    }
+
+    /// A new agent with its prompt, or None if there is no memory for one.
+    fn join(&mut self, id: usize, question: &str, seed: u64, agents: &[Agent], new: &[Agent]) -> Option<Agent> {
+        // Memory 0 belongs to the chat itself, which waits.
+        let slot = (1..).find(|&s| agents.iter().chain(new).all(|a| a.talk.slot != s))?;
+        let mut talk = Talk::new(slot, seed);
+        core::mem::swap(&mut self.talk, &mut talk);
+        self.reset();
+        let prompt = self.prompt(question);
+        core::mem::swap(&mut self.talk, &mut talk);
+        let prompt = prompt.filter(|p| self.model.reserve(slot, p.len()))?;
+        // It starts level with the others, not with a claim to what they had before.
+        let used = agents.iter().map(|a| a.used).min().unwrap_or(0);
+        Some(Agent { id, talk, prompt, next: 0, used, over: false })
+    }
+
+    /// Reads the prompts of new agents and chooses each one's first token. What all of
+    /// them start with is read once and copied; the rest shares passes.
+    fn read_all(&mut self, new: &mut [Agent]) {
+        let (first, others) = new.split_first().expect("somebody is new");
+        let same = |a: &Agent| first.prompt.iter().zip(&a.prompt).take_while(|(a, b)| a == b).count().min(a.prompt.len() - 1);
+        let shared = others.iter().map(same).min().unwrap_or(usize::MAX).min(first.prompt.len() - 1);
         let feed = |model: &mut Model, list: &[(u32, (usize, usize))]| {
             for part in list.chunks(BATCH) {
                 let (tokens, at): (Vec<u32>, Vec<(usize, usize)>) = part.iter().copied().unzip();
                 model.steps_at(&tokens, &at, 0);
             }
         };
-        let of = |i: usize, range: core::ops::Range<usize>| range.map(move |p| (prompts[i][p], (i, p)));
-        feed(&mut self.model, &of(first, 0..shared).collect::<Vec<_>>());
-        for &i in others {
-            self.model.copy_talk(first, i, shared);
+        let of = |a: &Agent, range: core::ops::Range<usize>| range.map(|p| (a.prompt[p], (a.talk.slot, p))).collect::<Vec<_>>();
+        feed(&mut self.model, &of(first, 0..shared));
+        for a in others.iter() {
+            self.model.copy_talk(first.talk.slot, a.talk.slot, shared);
         }
-        feed(&mut self.model, &waiting.iter().flat_map(|&i| of(i, shared..prompts[i].len() - 1)).collect::<Vec<_>>());
-        for &i in waiting {
-            talks[i].position = prompts[i].len() - 1;
-            talks[i].history.extend_from_slice(&prompts[i][..prompts[i].len() - 1]);
+        feed(&mut self.model, &new.iter().flat_map(|a| of(a, shared..a.prompt.len() - 1)).collect::<Vec<_>>());
+        for a in new.iter_mut() {
+            a.talk.position = a.prompt.len() - 1;
+            a.talk.history.extend_from_slice(&a.prompt[..a.prompt.len() - 1]);
+        }
+        // The last token of each prompt gives the scores for the first of the answer.
+        for from in (0..new.len()).step_by(BATCH) {
+            let fed: Vec<(usize, u32)> = (from..new.len().min(from + BATCH)).map(|i| (i, new[i].prompt[new[i].prompt.len() - 1])).collect();
+            self.advance(&fed, new);
         }
     }
 
-    /// One pass that feeds each talk listed its token, up to `BATCH` of them, and
-    /// chooses the token after it, into `next`.
-    fn advance(&mut self, fed: &[(usize, u32)], talks: &mut [Talk], next: &mut [u32]) {
-        let (tokens, at): (Vec<u32>, Vec<(usize, usize)>) = fed.iter().map(|&(i, t)| (t, (talks[i].slot, talks[i].position))).unzip();
+    /// One pass that feeds each agent listed its token, up to `BATCH` of them, and
+    /// chooses the token after it.
+    fn advance(&mut self, fed: &[(usize, u32)], agents: &mut [Agent]) {
+        let (tokens, at): (Vec<u32>, Vec<(usize, usize)>) = fed.iter().map(|&(i, t)| (t, (agents[i].talk.slot, agents[i].talk.position))).unzip();
         self.model.steps_at(&tokens, &at, tokens.len());
         for (j, &(i, token)) in fed.iter().enumerate() {
-            core::mem::swap(&mut self.talk, &mut talks[i]);
+            core::mem::swap(&mut self.talk, &mut agents[i].talk);
             self.talk.history.push(token);
             self.talk.position += 1;
-            next[i] = self.choose(j);
-            core::mem::swap(&mut self.talk, &mut talks[i]);
+            let next = self.choose(j);
+            core::mem::swap(&mut self.talk, &mut agents[i].talk);
+            agents[i].next = next;
         }
     }
 

@@ -1,5 +1,7 @@
 //! Users and passwords. The list is in /etc/users, which only root may read:
-//! one line per user, `name:uid:salt:hash`, with `-` for no password.
+//! one line per user, `name:uid:salt:hash`, with `-` for no password. A hash that starts
+//! with `s` and a number is scrypt with 2^number KB; others are from before 24 December
+//! 2026 and stay until the password is set again.
 //!
 //! While root has no password, shells start as root, as on a new machine. Once
 //! it has one, they start as `guest`, and `su` asks for passwords.
@@ -12,7 +14,10 @@ use fs::{READ, ROOT, WRITE};
 
 const FILE: &str = "/etc/users";
 pub const GUEST: u16 = 65534;
-/// Rounds of SHA-256 per password check, about 20 ms: slow to guess.
+/// Memory for each guess at a password, as a power of 2 in KB: 16 MB, or 2 MB on machines
+/// that have little.
+const MEMORY: [u8; 2] = [14, 11];
+/// Rounds of SHA-256 in hashes of before.
 const ROUNDS: usize = 20_000;
 
 #[derive(Clone)]
@@ -55,7 +60,20 @@ fn save(users: &[User]) -> Result<(), &'static str> {
     storage::system_write(FILE, text.as_bytes())
 }
 
-fn stretch(salt: &str, password: &str) -> String {
+fn stretch(salt: &str, password: &str, log: u8) -> Option<String> {
+    let key = sh::scrypt(password.as_bytes(), salt.as_bytes(), log)?;
+    Some(key.iter().fold(format!("s{log}$"), |h, b| h + &format!("{b:02x}")))
+}
+
+fn matches(user: &User, password: &str) -> bool {
+    let hash = match user.hash.strip_prefix('s').and_then(|h| h.split_once('$')) {
+        Some((log, _)) => log.parse().ok().and_then(|log| stretch(&user.salt, password, log)),
+        None => Some(stretch_before(&user.salt, password)),
+    };
+    hash.is_some_and(|h| seal::same(h.as_bytes(), user.hash.as_bytes()))
+}
+
+fn stretch_before(salt: &str, password: &str) -> String {
     let mut h = String::new();
     for _ in 0..ROUNDS {
         let mut s = sh::Sha256::new();
@@ -68,17 +86,7 @@ fn stretch(salt: &str, password: &str) -> String {
 }
 
 fn new_salt() -> String {
-    // shortcut: salt from the clock's low bits, unique but not secret; upgrade to RDRAND with the network.
-    let mut s = sh::Sha256::new();
-    for _ in 0..4 {
-        s.add(&cpu::tsc().to_le_bytes());
-    }
-    s.finish()[..32].to_string()
-}
-
-/// Whether two strings are equal, in a time that does not depend on where they differ.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+    cpu::random()[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Make the system folders and the users list, once a disk is there. Run at boot.
@@ -155,7 +163,7 @@ pub fn has_password(name: &str) -> bool {
 }
 
 pub fn check(name: &str, password: &str) -> bool {
-    load().iter().any(|u| u.name == name && u.hash != "-" && same(&stretch(&u.salt, password), &u.hash))
+    load().iter().any(|u| u.name == name && u.hash != "-" && matches(u, password))
 }
 
 fn valid(name: &str) -> bool {
@@ -213,6 +221,6 @@ pub fn set_password(name: &str, password: &str) -> Result<(), &'static str> {
         return Err("a password needs at least 6 characters");
     }
     user.salt = new_salt();
-    user.hash = stretch(&user.salt, password);
+    user.hash = MEMORY.iter().find_map(|&log| stretch(&user.salt, password, log)).ok_or("too little memory is left to hash a password")?;
     save(&users)
 }

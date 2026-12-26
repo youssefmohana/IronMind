@@ -3,3 +3,5 @@ esp/
 *.img
 __pycache__/
 node/
+pe/apps/attack.exe
+/tools/iron-host

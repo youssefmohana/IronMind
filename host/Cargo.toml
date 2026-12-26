@@ -1,0 +1,12 @@
+[package]
+name = "iron-host"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Builds projects for IronMind machines, on a PC that has the compilers."
+
+[dependencies]
+sh = { path = "../sh" }
+seal = { path = "../seal" }
+team = { path = "../team" }

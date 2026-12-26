@@ -14,7 +14,14 @@ struct Fake {
     checks: u64,
     /// Answer `walk` in one go, the way the kernel does.
     fast: bool,
+    /// Changes can be held: number, name, files before and with them.
+    holds: bool,
+    held: Vec<(u32, String, Files, Files)>,
+    /// The one that is worked in. Then `files` is its last field, and the other way round.
+    inside: bool,
 }
+
+type Files = Map<String, Option<Vec<u8>>>;
 
 impl Os for Fake {
     fn list(&mut self, path: &str) -> Result<Vec<Item>, String> {
@@ -75,6 +82,55 @@ impl Os for Fake {
     }
     fn usage(&mut self) -> Result<(u64, u64), String> {
         Ok((1 << 20, 1 << 30))
+    }
+    fn hold(&mut self, name: &str) -> Result<u32, String> {
+        if !self.holds || self.inside {
+            return Err("changes are held already".into());
+        }
+        let id = self.held.last().map_or(1, |h| h.0 + 1);
+        self.held.push((id, name.into(), self.files.clone(), self.files.clone()));
+        self.inside = true;
+        Ok(id)
+    }
+    fn release(&mut self) {
+        assert!(core::mem::take(&mut self.inside));
+        core::mem::swap(&mut self.files, &mut self.held.last_mut().unwrap().3);
+    }
+    fn held(&mut self) -> Result<Vec<Held>, String> {
+        let ids: Vec<_> = self.held.iter().map(|h| (h.0, h.1.clone())).collect();
+        ids.into_iter().map(|(id, name)| Ok(Held { id, name, owner: "root".into(), changes: self.changes(id)?.len() })).collect()
+    }
+    fn changes(&mut self, id: u32) -> Result<Vec<Changed>, String> {
+        let h = self.held.iter().find(|h| h.0 == id).ok_or("there are no such held changes")?;
+        let item = |f: Option<&Option<Vec<u8>>>| f.map(|f| Item { dir: f.is_none(), size: f.as_ref().map_or(0, |d| d.len() as u64), ..Default::default() });
+        let paths: std::collections::BTreeSet<_> = h.2.keys().chain(h.3.keys()).collect();
+        let differ = paths.into_iter().filter(|p| h.2.get(*p) != h.3.get(*p));
+        Ok(differ.map(|p| Changed { path: p.clone(), before: item(h.2.get(p)), after: item(h.3.get(p)) }).collect())
+    }
+    fn read_held(&mut self, id: u32, before: bool, path: &str, _: usize) -> Result<Vec<u8>, String> {
+        let h = self.held.iter().find(|h| h.0 == id).unwrap();
+        Ok(if before { &h.2 } else { &h.3 }[path].clone().unwrap())
+    }
+    fn accept(&mut self, id: u32) -> Result<usize, String> {
+        let n = self.changes(id)?.len();
+        let i = self.held.iter().position(|h| h.0 == id).unwrap();
+        self.files = self.held.remove(i).3;
+        Ok(n)
+    }
+    fn discard(&mut self, id: u32, path: Option<&str>) -> Result<(), String> {
+        self.changes(id)?;
+        let i = self.held.iter().position(|h| h.0 == id).unwrap();
+        match path {
+            None => drop(self.held.remove(i)),
+            Some(p) => {
+                let old = self.held[i].2.get(p).cloned();
+                match old {
+                    Some(f) => self.held[i].3.insert(p.into(), f),
+                    None => self.held[i].3.remove(p),
+                };
+            }
+        }
+        Ok(())
     }
     fn time(&mut self) -> u64 {
         time::seconds(2026, 12, 16, 20 * 3600 + 5 * 60 + 9)
@@ -473,4 +529,126 @@ fn modes_mean_what_linux_users_expect() {
     assert_eq!(c.run("whoami; id"), "root\nuid=0(root) gid=0(root) groups=0(root)\n");
     c.shell.set_user("bob", 1000, "/home/bob");
     assert_eq!(c.run("whoami; id; echo $HOME"), "bob\nuid=1000(bob) gid=1000(bob) groups=1000(bob)\n/home/bob\n");
+}
+
+#[test]
+fn held_changes_wait_for_a_yes() {
+    let mut c = Computer::new();
+    c.os.holds = true;
+    let before = c.os.files.clone();
+    assert_eq!(c.run("cd docs; try mv /docs/a.txt /moved; pwd; cat a.txt"), "2 changes held as 1: review 1, then accept 1 or discard 1\n/docs\none\ntwo\nthree\n");
+    assert_eq!(c.os.files, before);
+    assert_eq!(c.run("cd /; try 'sed -i s/two/2/ docs/a.txt; echo new > n'"), "2 changes held as 2: review 2, then accept 2 or discard 2\n");
+    assert_eq!(c.run("review"), "   1  2 changes    root     mv /docs/a.txt /moved\n   2  2 changes    root     sed -i s/two/2/ docs/a.txt; echo new > n\n");
+    assert_eq!(c.run("review 2 docs"), "~ /docs/a.txt  14 -> 12\n+ /n  - -> 4\n\n/docs/a.txt\n2c2\n< two\n---\n> 2\n");
+    assert_eq!(c.run("accept 2 n"), "accept: it takes all of them; first discard what you do not want\n");
+    assert_eq!(c.run("discard 2 n; accept 2; cat docs/a.txt; ls n"), "discarded n\naccepted 1 change\none\n2\nthree\nls: n: no such file or folder\n");
+    assert_eq!(c.run("discard; review; accept"), "discarded 1\naccept: no changes are held\n");
+    assert_eq!(c.run("try ls docs"), "a.txt  b.txt  deep/\nno files changed\n");
+    assert_eq!(c.run("try; accept 9"), "try: give it a command, for example: try mv docs old\naccept: there are no such held changes\n");
+    assert_eq!(c.run("try try ls"), "try: changes are held already\nno files changed\n");
+}
+
+#[test]
+fn large_copies_happen_whole_or_not_at_all() {
+    let mut c = Computer::new();
+    c.os.holds = true;
+    assert_eq!(c.run("cp -r docs copy; ls copy; ls"), "a.txt  b.txt  deep/\ncopy/  docs/  models/  my file\n");
+    assert!(c.os.held.is_empty());
+    // Stopped halfway, nothing of it stays.
+    let before = c.os.files.clone();
+    c.os.patience = Some(c.os.checks + 5);
+    let said = c.run("cp -r copy again");
+    assert!(said.contains("cp: nothing was changed"), "{said}");
+    assert_eq!(c.os.files, before);
+    assert!(c.os.held.is_empty());
+}
+
+/// Repositories go back and forth between the real Git and this one.
+#[test]
+fn git_understands_the_repositories_and_makes_them() {
+    let dir = std::env::temp_dir().join(format!("iron-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("r")).unwrap();
+    let git = |line: &str| {
+        let out = std::process::Command::new("sh").args(["-ec", line]).current_dir(dir.join("r")).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fn load(c: &mut Computer, from: &std::path::Path, to: &str) {
+        for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let path = format!("{to}/{}", e.file_name().to_str().unwrap());
+            let folder = e.path().is_dir();
+            c.os.files.insert(path.clone(), (!folder).then(|| std::fs::read(e.path()).unwrap()));
+            if folder {
+                load(c, &e.path(), &path);
+            }
+        }
+    }
+    let save = |c: &Computer| {
+        std::fs::remove_dir_all(dir.join("r")).unwrap();
+        std::fs::create_dir_all(dir.join("r")).unwrap();
+        for (p, f) in c.os.files.iter().filter_map(|(p, f)| Some((p.strip_prefix("/r/")?, f))) {
+            match f {
+                None => std::fs::create_dir_all(dir.join("r").join(p)).unwrap(),
+                Some(d) => std::fs::write(dir.join("r").join(p), d).unwrap(),
+            }
+        }
+    };
+    // Made here, read there.
+    let mut c = Computer::new();
+    c.os.holds = true;
+    assert_eq!(c.run("git status"), "git: not inside a repository, make one with: git init\n");
+    assert_eq!(c.run("mkdir /r; cd /r; git init"), "an empty repository in /r/.git\n");
+    assert_eq!(c.run("git config user.name 'A Developer'; git config user.email a@example.org; git config user.name"), "A Developer\n");
+    c.run("mkdir -p src/deep; seq 30 > src/deep/n; echo hi > src.txt; mkdir target; echo no > target/big; echo target/ > .gitignore; echo x > x.log");
+    assert_eq!(c.run("git status"), "on main, no commits yet\n?? .gitignore\n?? src.txt\n?? src/deep/n\n?? x.log\n");
+    assert_eq!(c.run("git add .gitignore src src.txt; git status"), "on main, no commits yet\nA  .gitignore\nA  src.txt\nA  src/deep/n\n?? x.log\n");
+    assert!(c.run("git commit -m First").starts_with("[main "));
+    assert_eq!(c.run("git commit -m Again"), "git commit: nothing was changed\ngit: nothing to commit; choose files with: git add\n");
+    c.run("sed -i 's/^15$/fifteen/' src/deep/n; rm src.txt");
+    let here = c.run("git diff");
+    assert_eq!(c.run("git status"), "on main\n D src.txt\n M src/deep/n\n?? x.log\n");
+    save(&c);
+    assert_eq!(git("git fsck --strict 2>&1"), "");
+    let there: String = git("git -c core.fileMode=false diff").lines().filter(|l| !l.starts_with("diff ") && !l.starts_with("index ") && !l.starts_with("deleted ")).map(|l| l.split(" @@").next().map_or(String::new(), |s| if l.starts_with("@@") { s.to_string() + " @@\n" } else { l.to_string() + "\n" })).collect();
+    // Git leaves out ",1" and shows the function around a change.
+    assert_eq!(here.replace("-1,1 +0,0", "-1 +0,0"), there);
+    // Branches.
+    let out = c.run("git switch -c next; git commit -am 'Fifteen'; git log --oneline | wc -l; git branch");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((lines[0], &lines[2..]), ("on next", &["2", "  main", "* next"][..]), "{out}");
+    assert_eq!(c.run("git switch main; cat src.txt; sed -n 15p src/deep/n"), "on main\nhi\n15\n");
+    c.run("echo mine >> src.txt");
+    assert!(c.run("git switch next").contains("would be lost"));
+    assert_eq!(c.run("git restore src.txt; git status; git switch next; ls src.txt"), "on main\n?? x.log\non next\nls: src.txt: no such file or folder\n");
+    assert!(c.run("git switch main; git merge next; git log -n 1").contains("Fifteen"));
+    save(&c);
+    assert_eq!(git("git fsck --strict 2>&1; git status --porcelain"), "?? x.log\n");
+    // Made there and packed, read here.
+    git("git config user.name B; git config user.email b@x; for i in 1 2 3 4 5; do echo $i >> src/deep/n; git commit -qam \"No $i\"; done; git tag -a v1 -m tagged; git gc -q");
+    let mut c = Computer::new();
+    c.os.files.insert("/r".into(), None);
+    load(&mut c, &dir.join("r"), "/r");
+    assert_eq!(c.run("cd /r/src; git log --oneline | head -n 2 | cut -c10-; git status"), "No 5\nNo 4\non main\n?? x.log\n");
+    assert_eq!(c.run("git rev-parse v1~2"), git("git rev-parse v1~2"));
+    assert!(c.run("git show HEAD").ends_with(" 4\n+5\n"));
+    assert_eq!(c.run("git branch"), "* main\n  next\n");
+    // A failed or stopped command changes nothing.
+    c.os.holds = true;
+    let before = c.os.files.clone();
+    c.run("echo new > /r/new; git add /r/new missing");
+    c.os.files.remove("/r/new");
+    assert_eq!(c.os.files, before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn passwords_are_stretched_as_in_openssl() {
+    let hex = |k: Option<[u8; 32]>| k.unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hex(crate::scrypt(b"correct horse", b"a salt", 4)), "2ebbd42944e900b9d39b89c462fa38682ac0a7de76225cf02c4145838c1d0d2e");
+    // A password longer than a block of SHA-256.
+    assert_eq!(hex(crate::scrypt(&[b'p'; 70], b"NaCl", 10)), "fd23256fb4ea5dd634b059ef3eab4ee52f04b2546281f32bd60c08c9afc42c29");
+    assert_eq!(crate::scrypt(b"p", b"s", 0), None);
+    assert_eq!(crate::scrypt(b"p", b"s", 21), None);
 }

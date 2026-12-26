@@ -131,9 +131,9 @@ fn hello_writes_and_exits() {
     assert_eq!(run_app(&wasm, 1 << 20), (Ok(0), "hello\n".into()), "fd_write returns 0, the exit code");
     // Writing to a file that is not open, and from outside memory.
     let wasm = app(&[WRITE, EXIT], &data, &call_and_exit(0, &[5, 64, 1, 32], 1));
-    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(BADF));
+    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(Fault::NotOpen as i32));
     let wasm = app(&[WRITE, EXIT], &data, &call_and_exit(0, &[1, 65530, 1, 32], 1));
-    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(FAULT));
+    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(Fault::Pointer as i32));
 }
 
 #[test]
@@ -151,8 +151,8 @@ fn arguments_reach_the_app() {
 
 #[test]
 fn unknown_calls_answer_not_supported() {
-    let wasm = app(&[("path_open", 9, 1), EXIT], &[], &call_and_exit(0, &[0; 9], 1));
-    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(NOSYS));
+    let wasm = app(&[("sock_recv", 6, 1), EXIT], &[], &call_and_exit(0, &[0; 6], 1));
+    assert_eq!(run_app(&wasm, 1 << 20).0, Ok(Fault::NoSuchCall as i32));
 }
 
 #[test]
@@ -166,6 +166,8 @@ fn memory_stays_within_its_cap() {
     assert_eq!(run_app(&wasm, 16 << 20).0, Ok(1), "the old size in pages");
 }
 
+/// Files and rights.
+mod shared;
 /// Apps that try to break out of the sandbox or take more than they were given.
 mod attacks;
 

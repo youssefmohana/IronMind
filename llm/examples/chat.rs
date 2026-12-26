@@ -30,7 +30,7 @@ fn main() {
     let start = Instant::now();
     // The settings RustOS's chat uses, so benchmarks compare like with like.
     let settings = Settings::new(1);
-    let mut chat = Chat::load(&mut Disk(BufReader::new(file), size), 2048, settings, |_| {}).expect("load");
+    let mut chat = Chat::load(&mut Disk(BufReader::new(file), size), 8 * 2048, settings, |_| {}).expect("load");
     eprintln!("loaded in {:.2} s", start.elapsed().as_secs_f32());
     if let Ok(n) = std::env::var("SHORTLIST") {
         chat.set_shortlist(n.parse().expect("SHORTLIST is a number"));

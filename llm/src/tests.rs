@@ -266,7 +266,7 @@ fn agents_answer_as_if_each_asked_alone() {
         let alone: Vec<Vec<u8>> = questions
             .iter()
             .map(|q| {
-                let mut chat = Chat::load(&mut Memory(&file, 0), 160, settings(), |_| {}).unwrap();
+                let mut chat = Chat::load(&mut Memory(&file, 0), 4096, settings(), |_| {}).unwrap();
                 let mut out = Vec::new();
                 chat.ask(q, |s| {
                     if let Step::Text(t) = s {
@@ -277,7 +277,7 @@ fn agents_answer_as_if_each_asked_alone() {
                 out
             })
             .collect();
-        let mut chat = Chat::load(&mut Memory(&file, 0), 160, settings(), |_| {}).unwrap();
+        let mut chat = Chat::load(&mut Memory(&file, 0), 4096, settings(), |_| {}).unwrap();
         let mut together = vec![Vec::new(); questions.len()];
         chat.ask_all(&questions, 5, |i, t| {
             together[i].extend_from_slice(t);
@@ -298,19 +298,105 @@ fn agents_answer_as_if_each_asked_alone() {
 }
 
 #[test]
-fn agents_share_the_memory_of_the_chat() {
+fn conversations_take_memory_as_they_grow() {
+    use crate::model::PLACES;
     let file = tiny();
-    let mut model = Chat::load(&mut Memory(&file, 0), usize::MAX, Settings::new(5), |_| {}).unwrap().model;
-    let whole = model.context;
-    assert!(whole >= 16 << 10, "too short to split");
-    let one = model.memory();
-    model.set_talks(8);
-    assert_eq!((model.talks(), model.context, model.memory()), (8, whole / 8, one));
-    // Only when that leaves too little for an answer is more taken.
-    model.set_talks(whole / 1024);
-    assert_eq!((model.context, model.memory()), (2048, 2 * one));
-    model.set_talks(1);
-    assert_eq!((model.talks(), model.context, model.memory()), (1, whole, one));
+    let mut model = Chat::load(&mut Memory(&file, 0), 4 * PLACES, Settings::new(5), |_| {}).unwrap().model;
+    assert_eq!(model.unused(), 4 * PLACES);
+    assert!(model.reserve(1, 1) && model.reserve(2, PLACES + 1));
+    assert_eq!(model.unused(), PLACES);
+    // Too much for what is left: it keeps what it has.
+    assert!(!model.reserve(1, 3 * PLACES) && model.unused() == PLACES);
+    model.release(2);
+    assert!(model.reserve(1, 4 * PLACES) && model.unused() == 0);
+    assert!(!model.reserve(1, 4 * PLACES + 1), "longer than a conversation may be");
+}
+
+/// Agents that join later, with their shares.
+struct Deck {
+    joins: Vec<(usize, &'static str)>,
+    shares: Vec<u32>,
+    tokens: Vec<usize>,
+    text: Vec<Vec<u8>>,
+    passes: usize,
+    stop_at: usize,
+}
+
+impl crate::Agents for Deck {
+    fn next(&mut self) -> Option<(usize, String)> {
+        let i = self.tokens.len();
+        let &(pass, question) = self.joins.get(i)?;
+        if pass > self.passes {
+            self.passes += 1;
+            return None;
+        }
+        self.tokens.push(0);
+        self.text.push(Vec::new());
+        Some((i, question.into()))
+    }
+    fn share(&mut self, id: usize) -> u32 {
+        self.shares[id]
+    }
+    fn text(&mut self, id: usize, bytes: &[u8]) -> bool {
+        self.tokens[id] += 1;
+        self.text[id].extend_from_slice(bytes);
+        self.tokens[id] < self.stop_at
+    }
+    fn ended(&mut self, _: usize, _: crate::End) {}
+}
+
+#[test]
+fn agents_that_join_later_answer_the_same() {
+    let file = tiny();
+    let load = || Chat::load(&mut Memory(&file, 0), 4096, Settings::new(5), |_| {}).unwrap();
+    let joins = vec![(0, "abc abc"), (0, "hello"), (3, "hello abc"), (9, "x")];
+    let questions: Vec<&str> = joins.iter().map(|j| j.1).collect();
+    let mut alone = vec![(Vec::new(), 0); 4];
+    load().ask_all(&questions, 5, |i, t| {
+        alone[i].0.extend_from_slice(t);
+        alone[i].1 += 1;
+        alone[i].1 < 60
+    });
+    let mut deck = Deck { joins, shares: vec![4, 1, 2, 1], tokens: vec![], text: vec![], passes: 0, stop_at: 60 };
+    load().serve(5, &mut deck);
+    assert_eq!(deck.text, alone.into_iter().map(|a| a.0).collect::<Vec<_>>());
+}
+
+#[test]
+fn shares_decide_who_gets_the_passes() {
+    use crate::{turn, Agent, Talk, COST};
+    for count in [2, 8, 9, 32] {
+        let agent = |id| Agent { id, talk: Talk::new(id, 1), prompt: vec![], next: 0, used: 0, over: false };
+        let mut agents: Vec<Agent> = (0..count).map(agent).collect();
+        let mut tokens = vec![0u32; count];
+        let mut run = |share: &dyn Fn(usize) -> u32, passes: usize| {
+            tokens.fill(0);
+            for _ in 0..passes {
+                let group = turn(&mut agents, share);
+                assert!(!group.is_empty() && group.len() <= 8);
+                for (i, cost) in group {
+                    agents[i].used += cost;
+                    tokens[i] += 1;
+                }
+            }
+            let (least, most) = (agents.iter().map(|a| a.used).min(), agents.iter().map(|a| a.used).max());
+            assert!(most.unwrap() - least.unwrap() <= 3 * COST, "{count} agents: somebody was left behind");
+            tokens.clone()
+        };
+        // Even shares, then one with 4, then even again: nobody has to catch up.
+        let even = run(&|_| 1, 400);
+        assert!(even.iter().all(|&t| t.abs_diff(even[0]) <= 1), "{count}: {even:?}");
+        let one = run(&|i| if i == 1 { 4 } else { 1 }, 400);
+        let ratio = one[1] as f32 / one[0] as f32;
+        if count == 9 {
+            assert!(one[1] >= 398, "all it can get is one in every pass: {one:?}");
+        } else {
+            assert!((3.5..=4.5).contains(&ratio), "{count}: {one:?}");
+        }
+        let again = run(&|_| 1, 400);
+        let all: u32 = again.iter().sum();
+        assert!(all as usize >= 398 * count.min(8), "{count}: passes went half empty: {again:?}");
+    }
 }
 
 #[test]

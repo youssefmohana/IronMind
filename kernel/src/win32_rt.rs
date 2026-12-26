@@ -47,7 +47,7 @@ pub fn call(p: &mut Program, name: &str, frame: &mut Frame) -> Result<u64, Fault
     // the return address and the shadow space.
     let arg = |p: &Program, i: u64| -> Result<u64, Fault> {
         let at = rsp + 8 * i;
-        p.check(at, 8).then(|| unsafe { (at as *const u64).read_unaligned() }).ok_or("passed arguments outside its memory")
+        p.read(at).map(u64::from_le_bytes).ok_or("passed arguments outside its memory")
     };
     Ok(match name {
         // No unwinding tables are read: the C runtime only asks on its way to
@@ -74,8 +74,10 @@ pub fn call(p: &mut Program, name: &str, frame: &mut Frame) -> Result<u64, Fault
             0
         }
         "WriteConsoleW" => {
-            let text = wide(p, rdx, r8 as u32 as usize).ok_or("passed WriteConsoleW an address outside its memory")?;
+            let len = r8 as u32 as u64;
+            let bytes = p.bytes(rdx, 2 * len).ok_or("passed WriteConsoleW an address outside its memory")?;
             let mut utf8 = [0; 4];
+            let text = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
             for c in char::decode_utf16(text).map(|c| c.unwrap_or('?')) {
                 c.encode_utf8(&mut utf8).bytes().for_each(|b| crate::windows::output(p, b));
             }
@@ -211,7 +213,10 @@ pub fn call(p: &mut Program, name: &str, frame: &mut Frame) -> Result<u64, Fault
         "SetFilePointerEx" => {
             let index = crate::win32::FUNCTIONS.iter().position(|&(_, f)| f == "SetFilePointer").unwrap_or(0) as u64;
             // SetFilePointer with the high half by address, in a word of the program's stack below its frame.
-            let at = rsp - 64;
+            let at = rsp.wrapping_sub(64);
+            if at == 0 {
+                return Err("has no stack"); // `put32` takes 0 for "not wanted"
+            }
             put32(p, at, (rdx >> 32) as u32)?;
             let new_pos = r8;
             (frame.regs[11], frame.regs[7], frame.regs[6]) = (rdx & 0xFFFF_FFFF, at, r9);
@@ -219,7 +224,7 @@ pub fn call(p: &mut Program, name: &str, frame: &mut Frame) -> Result<u64, Fault
             if low == 0xFFFF_FFFF && p.last_error != 0 {
                 return Ok(0);
             }
-            let high = unsafe { (at as *const u32).read_unaligned() } as u64;
+            let high = p.read(at).map_or(0, u32::from_le_bytes) as u64;
             put64(p, new_pos, high << 32 | low)?;
             TRUE
         }
@@ -254,40 +259,48 @@ fn char_type(c: u16) -> u16 {
 }
 
 fn fill(p: &Program, at: u64, len: u64, value: u8) -> Result<(), Fault> {
-    if !p.check(at, len) {
-        return Err("passed an address outside its memory");
-    }
-    unsafe { core::ptr::write_bytes(at as *mut u8, value, len as usize) };
-    Ok(())
+    p.bytes_mut(at, len).map(|b| b.fill(value)).ok_or("passed an address outside its memory")
 }
 
 fn put32(p: &Program, at: u64, v: u32) -> Result<(), Fault> {
     if at == 0 {
         return Ok(());
     }
-    p.check(at, 4).then(|| unsafe { (at as *mut u32).write_unaligned(v) }).ok_or("passed an address outside its memory")
+    p.write(at, &v.to_le_bytes()).ok_or("passed an address outside its memory")
 }
 
 fn put64(p: &Program, at: u64, v: u64) -> Result<(), Fault> {
     if at == 0 {
         return Ok(());
     }
-    p.check(at, 8).then(|| unsafe { (at as *mut u64).write_unaligned(v) }).ok_or("passed an address outside its memory")
+    p.write(at, &v.to_le_bytes()).ok_or("passed an address outside its memory")
 }
 
 /// `len` UTF-16 units at `at`.
 fn wide(p: &Program, at: u64, len: usize) -> Option<Vec<u16>> {
-    p.check(at, 2 * len as u64).then(|| (0..len).map(|i| unsafe { ((at + 2 * i as u64) as *const u16).read_unaligned() }).collect())
+    p.bytes(at, 2 * len as u64).map(|b| b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+}
+
+const TOO_LONG: Fault = "passed more text at once than its memory has room to convert: give it more with --mem";
+
+/// Characters that one call may convert. The copies on the way take up to 2 + 3 + 4 bytes
+/// for each, twice that while they grow, and running out halfway would stop the kernel.
+fn most_text() -> usize {
+    crate::memory::current_free() / 32
 }
 
 /// Text passed as (address, length), where length -1 means up to and with a zero.
 fn wide_arg(p: &Program, at: u64, len: i32) -> Result<Vec<u16>, Fault> {
     let bad = "passed text outside its memory";
+    let most = most_text();
     if len >= 0 {
-        return wide(p, at, len as usize).ok_or(bad);
+        return if len as usize <= most { wide(p, at, len as usize).ok_or(bad) } else { Err(TOO_LONG) };
     }
     let mut out = Vec::new();
     loop {
+        if out.len() >= most {
+            return Err(TOO_LONG);
+        }
         let c = wide(p, at + 2 * out.len() as u64, 1).ok_or(bad)?[0];
         out.push(c);
         if c == 0 {
@@ -298,12 +311,16 @@ fn wide_arg(p: &Program, at: u64, len: i32) -> Result<Vec<u16>, Fault> {
 
 fn narrow_arg(p: &Program, at: u64, len: i32) -> Result<Vec<u8>, Fault> {
     let bad = "passed text outside its memory";
-    let byte = |i: usize| p.check(at + i as u64, 1).then(|| unsafe { *((at + i as u64) as *const u8) }).ok_or(bad);
+    let byte = |i: usize| p.read::<1>(at + i as u64).map(|b| b[0]).ok_or(bad);
+    let most = most_text();
     if len >= 0 {
-        return (0..len as usize).map(byte).collect();
+        return if len as usize <= most { (0..len as usize).map(byte).collect() } else { Err(TOO_LONG) };
     }
     let mut out = Vec::new();
     loop {
+        if out.len() >= most {
+            return Err(TOO_LONG);
+        }
         let b = byte(out.len())?;
         out.push(b);
         if b == 0 {
@@ -322,9 +339,10 @@ fn give<T: Copy>(p: &mut Program, to: u64, room: usize, units: &[T]) -> Result<u
         return Ok(p.fail(INSUFFICIENT_BUFFER) as u64);
     }
     let bytes = core::mem::size_of_val(units);
-    if !p.check(to, bytes as u64) {
+    if !p.check_out(to, bytes as u64) {
         return Err("passed an address outside its memory");
     }
+    // SAFETY: checked above; `units` is the kernel's, so the two do not overlap.
     unsafe { core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, to as *mut u8, bytes) };
     Ok(units.len() as u64)
 }

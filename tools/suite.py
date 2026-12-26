@@ -7,6 +7,7 @@ Run from the repository in WSL, after ./build.sh and
 Usage: [CORES=12] python3 tools/suite.py [runs, default 6]"""
 import re, statistics, subprocess, sys, time
 
+from quiet import quiet
 from agents import ROOT, TARGET, os, select
 
 CORES = os.environ.get("CORES", str(os.cpu_count()))
@@ -37,22 +38,29 @@ def main():
 
     results = {}
 
+    def ironmind():
+        p.stdin.write(b"run bench --mem 256M\n")
+        return until("tests, see the log", 60)
+
+    def linux():
+        suite = os.path.join(TARGET, "release/examples/suite")
+        return subprocess.run([suite], env=dict(os.environ, THREADS=CORES), capture_output=True, text=True, check=True).stdout
+
     def add(system, log):
         found = RESULT.findall(log)
         assert found, f"no results from {system}:\n{log[-1500:]}"
         for name, value, unit in found:
             results.setdefault((name, unit), {}).setdefault(system, []).append(float(value))
+        print(f"{system}: " + ", ".join(f"{name} {value} {unit}" for name, value, unit in found), flush=True)
 
     try:
         until("ironmind> ", 120)
         for _ in range(runs):
             time.sleep(PAUSE)
-            p.stdin.write(b"run bench --mem 256M\n")
-            add("IronMind", until("tests, see the log", 60))
+            add("IronMind", quiet(ironmind))
             docker("pause")
             time.sleep(PAUSE)
-            suite = os.path.join(TARGET, "release/examples/suite")
-            add("Linux", subprocess.run([suite], env=dict(os.environ, THREADS=CORES), capture_output=True, text=True, check=True).stdout)
+            add("Linux", quiet(linux))
             docker("unpause")
     finally:
         docker("unpause")

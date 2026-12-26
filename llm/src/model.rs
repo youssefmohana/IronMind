@@ -71,16 +71,17 @@ pub struct Model {
     layers: Vec<Layer>,
     /// Longest conversation in tokens.
     pub context: usize,
-    /// The same for a single conversation.
-    whole_context: usize,
     /// Rows of the vocabulary scored exactly per token, chosen by a first guess
     /// from half the bytes (see `Matrix::guess_many`); the others score -inf.
     /// 0 scores every row exactly.
     pub shortlist: usize,
-    /// Keys and values of earlier tokens, by conversation, layer, shared head,
-    /// position. Each conversation (`Talk`) has its own.
+    /// Keys and values of earlier tokens, by block, layer, shared head, position.
     keys: Vec<f32>,
     values: Vec<f32>,
+    /// The blocks each conversation holds, for its positions in order, and those
+    /// that are free.
+    talks: Vec<Vec<u32>>,
+    free: Vec<u32>,
     work: Work,
 }
 
@@ -94,8 +95,9 @@ pub struct Model {
 // differ from SHORTLIST=0, raise it.
 pub const SHORTLIST: usize = 2048;
 
-/// Tokens each of several conversations has room for, if the model has that many.
-const LEAST_CONTEXT: usize = 2048;
+/// Conversations take the memory for their tokens in blocks of this many, 1.5 MB
+/// each for Qwen2.5 0.5B, when they need it.
+pub const PLACES: usize = 64;
 
 /// Tokens worked on in one pass over the weights.
 pub const BATCH: usize = 8;
@@ -192,7 +194,8 @@ impl Model {
         if let Some(out) = unembedding.as_mut().or(embedding.as_mut()) {
             out.add_quarters();
         }
-        let cache = count * group * context;
+        let blocks = context.div_ceil(PLACES);
+        let cache = count * group * blocks * PLACES;
         let zeros = |n| vec![0.0; n];
         Ok(Model {
             width,
@@ -206,10 +209,11 @@ impl Model {
             norm: norm.ok_or(missing)?,
             layers,
             context,
-            whole_context: context,
             shortlist: SHORTLIST,
             keys: zeros(cache),
             values: zeros(cache),
+            talks: Vec::new(),
+            free: (0..blocks as u32).rev().collect(),
             work: Work {
                 x: zeros(BATCH * width),
                 h: zeros(BATCH * width),
@@ -242,44 +246,50 @@ impl Model {
         self.steps_at(tokens, &places[..tokens.len()], want);
     }
 
-    /// Conversations the model keeps memory for, each `context` tokens long.
-    pub fn talks(&self) -> usize {
-        self.keys.len() / self.per_talk()
+    /// Make sure conversation `talk` has memory for its first `tokens` positions.
+    /// False if there is not enough left; it keeps what it has.
+    pub fn reserve(&mut self, talk: usize, tokens: usize) -> bool {
+        if self.talks.len() <= talk {
+            self.talks.resize_with(talk + 1, Vec::new);
+        }
+        let more = tokens.div_ceil(PLACES).saturating_sub(self.talks[talk].len());
+        if tokens > self.context || more > self.free.len() {
+            return false;
+        }
+        let from = self.free.len() - more;
+        self.talks[talk].extend(self.free.drain(from..).rev());
+        true
     }
 
-    /// Room for `n` conversations. Their memory starts empty. They share the memory of
-    /// the one the model was loaded for; more is only taken if that leaves each of them
-    /// fewer than `LEAST_CONTEXT` tokens.
-    pub fn set_talks(&mut self, n: usize) {
-        let n = n.max(1);
-        self.context = (self.whole_context / n).max(LEAST_CONTEXT.min(self.whole_context));
-        let len = n * self.per_talk();
-        for list in [&mut self.keys, &mut self.values] {
-            list.clear();
-            list.reserve_exact(len);
-            list.resize(len, 0.0);
+    /// Conversation `talk` is over: its memory is free for others.
+    pub fn release(&mut self, talk: usize) {
+        if let Some(blocks) = self.talks.get_mut(talk) {
+            self.free.extend(blocks.drain(..).rev());
         }
     }
 
-    /// Values kept for all conversations.
+    /// Positions that no conversation has memory for yet.
     #[cfg(test)]
-    pub fn memory(&self) -> usize {
-        self.keys.len()
+    pub fn unused(&self) -> usize {
+        self.free.len() * PLACES
     }
 
-    /// Give conversation `to` the first `n` positions of `from`.
+    /// Give conversation `to` the first `n` positions of `from`. Both have memory for them.
     pub fn copy_talk(&mut self, from: usize, to: usize, n: usize) {
-        let (per_talk, part) = (self.per_talk(), self.context * self.head);
-        for list in [&mut self.keys, &mut self.values] {
-            for at in (0..per_talk).step_by(part) {
-                let start = from * per_talk + at;
-                list.copy_within(start..start + n * self.head, to * per_talk + at);
+        let (per_block, part) = (self.per_block(), PLACES * self.head);
+        for (b, start) in (0..n).step_by(PLACES).enumerate() {
+            let (from, to) = (self.talks[from][b] as usize * per_block, self.talks[to][b] as usize * per_block);
+            let len = PLACES.min(n - start) * self.head;
+            for list in [&mut self.keys, &mut self.values] {
+                for at in (0..per_block).step_by(part) {
+                    list.copy_within(from + at..from + at + len, to + at);
+                }
             }
         }
     }
 
-    fn per_talk(&self) -> usize {
-        self.layers.len() * self.shared * self.context * self.head
+    fn per_block(&self) -> usize {
+        self.layers.len() * self.shared * PLACES * self.head
     }
 
     /// As `steps`, for tokens that may belong to different conversations: token j
@@ -287,10 +297,11 @@ impl Model {
     /// its conversation. Several conversations share one pass over the weights.
     pub fn steps_at(&mut self, tokens: &[u32], places: &[(usize, usize)], want: usize) {
         let n = tokens.len();
-        let talks = self.talks();
         assert!((1..=BATCH).contains(&n) && want <= n && places.len() == n);
-        assert!(places.iter().all(|&(t, p)| t < talks && p < self.context));
-        let per_talk = self.per_talk();
+        for &(t, p) in places {
+            assert!(self.reserve(t, p + 1), "no memory left for this conversation");
+        }
+        let (per_block, talks) = (self.per_block(), &self.talks);
         let (head, width, per_group) = (self.head, self.width, self.heads / self.shared);
         let (group, hidden) = (self.shared * head, self.layers[0].gate.rows);
         let w = &mut self.work;
@@ -330,7 +341,9 @@ impl Model {
                     ops::rotate(part, cos_sin);
                 }
             }
-            let at = |t: usize, g: usize, p: usize| t * per_talk + ((layer * self.shared + g) * self.context + p) * head;
+            let at = |t: usize, g: usize, p: usize| {
+                talks[t][p / PLACES] as usize * per_block + ((layer * self.shared + g) * PLACES + p % PLACES) * head
+            };
             for (j, &(t, p)) in places.iter().enumerate() {
                 for g in 0..self.shared {
                     let from = j * group + g * head;
@@ -348,10 +361,14 @@ impl Model {
                 let scores = &mut scores[..=p];
                 let q = &all_q[j * width..][..width];
                 for (i, (q, out)) in q.chunks_exact(head).zip(mixed.chunks_exact_mut(head)).enumerate() {
-                    let (g, seen) = (i / per_group, scores.len() * head);
-                    ops::dots(q, &keys[at(t, g, 0)..][..seen], scores);
+                    let g = i / per_group;
+                    for (b, part) in scores.chunks_mut(PLACES).enumerate() {
+                        ops::dots(q, &keys[at(t, g, b * PLACES)..][..part.len() * head], part);
+                    }
                     ops::softmax(scores, shrink);
-                    ops::mix(scores, &values[at(t, g, 0)..][..seen], out);
+                    for (b, part) in scores.chunks(PLACES).enumerate() {
+                        ops::mix(part, &values[at(t, g, b * PLACES)..][..part.len() * head], out);
+                    }
                 }
             });
             let mixed = core::mem::take(&mut w.mixed);

@@ -8,14 +8,15 @@ IronMind is a single-address-space kernel with one deliberate exception: native 
 
 | Part | Lines of Rust | What it does |
 |---|---|---|
-| `kernel/` | 9,300 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers, network |
-| `ui/` | 6,900 | Drawing, fonts, windows, every desktop app, Arabic shaping |
-| `sh/` | 6,600 | The shell language and its 130 commands |
-| `team/` | 460 | How machines find and trust each other: greetings, encryption |
-| `llm/` | 4,600 | GGUF files, tokenizer, transformer, AVX2 assembly |
-| `fs/` | 1,600 | Crash-safe file system with checksums and rights |
-| `ai/`, `wasm/`, `pe/`, `bench/` | 2,600 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
-| `rt/`, `programs/` | 1,900 | The programs that run in user mode, and what they are built on |
+| `kernel/` | 12,800 | Boot, memory, interrupts, tasks, user mode, processor cores, drivers, network |
+| `ui/` | 11,600 | Drawing, fonts, windows, every desktop app, Arabic shaping |
+| `sh/` | 7,900 | The shell language, its 140 commands, and Git |
+| `team/`, `seal/` | 1,400 | How machines find and trust each other; the cryptography for that and for packages |
+| `llm/` | 4,700 | GGUF files, tokenizer, transformer, AVX2 assembly |
+| `fs/` | 2,000 | Crash-safe file system with checksums, rights and held changes |
+| `ai/`, `wasm/`, `pe/`, `bench/` | 3,500 | Job admission and tensors, WebAssembly, Windows programs, benchmarks |
+| `pack/`, `panel/`, `host/` | 1,800 | Signed packages, windows of apps, the build machine's program |
+| `rt/`, `programs/` | 2,400 | The programs that run in user mode, and what they are built on |
 
 ## From power on to the desktop
 
@@ -26,6 +27,32 @@ IronMind is a single-address-space kernel with one deliberate exception: native 
 Every core runs tasks from one shared table; a core picks the next ready task that no other core is running. A core with no task joins in on matrix math that a task shares. Kernel tasks always run first. Jobs and shell sessions take turns in slices, by priority. A job enters only when its whole budget fits in free memory, so a running job never waits for memory.
 
 <p align="center"><img src="../diagrams/jobs.svg" alt="An AI job: queued, running when its budget fits, then done, failed or stopped, and its memory comes back in one step" width="900"></p>
+
+## The wall around a program
+
+A program that runs in ring 3 meets these, in this order:
+
+| Wall | What it stops |
+|---|---|
+| Page tables of its own | It holds its own pages and 24 KB of the kernel: the way in and out. Reading the rest is a fault, and on processors with Meltdown there is nothing to read |
+| No page is both writable and runnable | Code cannot be changed, data cannot be run |
+| Every address in a call is checked against the program's memory | A call cannot be used to read or write the kernel, or the program's own code |
+| SMEP and SMAP | A mistake in the kernel that follows a program's address is a fault, outside the calls that need it |
+| Text is copied before it is checked | Another core of the program cannot change it in between |
+| Kernel memory for each call is bounded, and the file system refuses files that would leave too little | A program cannot use up the kernel's heap |
+| Caches of branches and buffers are cleared between programs | One program's branches do not steer another (IBPB, `verw`), and they do not steer the kernel (IBRS) |
+| The clock moves in steps of 4,096 cycles | Attacks that listen to the cache lose their timer, though a counting loop on another core can stand in for it |
+| A memory budget, and a processor budget if you set one | Only the job that goes over its memory ends; one that goes over its processor time waits |
+| Jobs that slow the language model down are held back while it writes | Programs that flood the memory cannot take a chat's speed |
+| Held changes | What it did to files is not real until accepted |
+
+Most have at least one attack in [`programs/src/attack.rs`](../programs/src/attack.rs) or [`winapi.rs`](../programs/src/winapi.rs) that must fail. SMEP, SMAP and the clearing of branches and buffers have none: nobody has tried to break them here. What gets past them, or might, is in [the report](security-and-ai-benchmarks.md#4-red-team-report).
+
+WebAssembly apps are inside one more wall, the interpreter, which gives an app only its own memory and the calls its rights allow.
+
+**How the kernel notices who slows the model.** A model waits for memory most of the time, so a program can take its speed from another core, and no count of processor time shows it. So the kernel tries it out: beside other jobs, it now and then holds them back for about 0.2 s while the model writes. If the model gets at least 1.5 times faster, they stay held back, for 4 s at first and up to 64 s, and share a fifth of a core until the answer is over. If not, they go on, and the next try comes later each time, up to 16 s. Jobs with high priority are left alone. The logic is in [`ai/src/yielding.rs`](../ai/src/yielding.rs), with tests that run anywhere.
+
+**One rule for kernel code:** whatever the kernel keeps after a call must be allocated inside `sched::kernel_call`. Otherwise it lies in the memory of the job that called, which is another job's later. Three bugs of this kind were found on 24 December 2026. The kernel now reports any block it frees too late, and the tests fail when it does.
 
 ## Memory
 
@@ -51,7 +78,7 @@ The kernel heap includes the desktop's four screen buffers, 16 bytes a pixel: 15
 
 ## A language model answering
 
-<p align="center"><img src="../diagrams/model.svg" alt="Loading a model in 0.36 s, then each token: 24 layers, a vocabulary guess, 2,048 exact rows, sampling, with drafts" width="900"></p>
+<p align="center"><img src="../diagrams/model.svg" alt="Loading a model in 0.33 s, then each token: 24 layers, a vocabulary guess, 2,048 exact rows, sampling, with drafts" width="900"></p>
 
 ## A Windows program
 
@@ -94,9 +121,13 @@ Jobs send whole steps through shared memory, IronMind keeps each job's GPU memor
 | `sh/` | The shell and its commands. No hardware access, so it also runs on Linux |
 | `team/` | How machines find and trust each other. No hardware access |
 | `ui/` | Drawing, windows, apps. No hardware access |
+| `seal/` | X25519, Ed25519, ChaCha20-Poly1305, SHA-512. One unsafe block, the call into the AVX2 code |
+| `pack/` | Signed packages, archives, `app.toml`. No hardware access |
+| `panel/` | The cards that sandboxed apps build their windows from |
+| `host/` | `iron-host`, which builds projects on a PC with compilers |
 | `pe/` | Reads and lays out Windows programs. No hardware access |
 | `wasm/` | The WebAssembly app runner |
 | `bench/` | The AI and security benchmark, the same code for IronMind and Linux |
-| `tools/` | Fonts, icons, logo and banner, drawn by Python scripts |
+| `tools/` | Benchmarks and attacks (`iron`), comparisons with Linux, packages (`iron-pack.py`), and the scripts that draw fonts, icons and logo |
 | `docker/` | The browser demo |
-| `aid/` | Early job runner for Linux and Windows. Unfinished and unused |
+| `aid/` | Early job runner for Linux and Windows. Unfinished, unused, and does not build |

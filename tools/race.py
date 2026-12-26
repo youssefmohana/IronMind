@@ -19,6 +19,7 @@ Run from the repository in WSL, after ./build.sh and
 Usage: python3 tools/race.py [runs, default 3; a multiple of 3 is fairest]"""
 import re, shutil, statistics, subprocess, sys, tempfile, time
 
+from quiet import quiet
 from agents import CORES, EXE, MODEL, QUESTIONS, fnv, os, select, ROOT
 
 
@@ -107,7 +108,7 @@ def ironmind():
             m = re.search(pattern, log[0][mark:])
             if m:
                 return m, log[0][mark:mark + m.start()]
-            if time.time() > end:
+            if time.time() > end or re.search(r"\] failed ", log[0][mark:]):
                 raise AssertionError(f"no {pattern!r}:\n{log[0][-1500:]}")
             if select.select([p.stdout], [], [], 0.2)[0]:
                 log[0] += os.read(p.stdout.fileno(), 65536).decode("utf-8", "replace").replace("\r", "")
@@ -140,7 +141,7 @@ def main():
     for i in range(runs):
         for name, run in contestants[i % len(contestants):] + contestants[:i % len(contestants)]:
             time.sleep(PAUSE)
-            load, firsts, speeds, answers = run()
+            load, firsts, speeds, answers = quiet(run)
             results[name].append((load, statistics.median(firsts), statistics.median(speeds), answers))
             print(f"run {i + 1}, {name}: loaded in {load:.2f} s, first word {statistics.median(firsts):.2f} s, "
                   f"{' '.join(f'{s:.1f}' for s in speeds)} tokens/s, answers {answers}", flush=True)

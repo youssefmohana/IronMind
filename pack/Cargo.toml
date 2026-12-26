@@ -1,0 +1,11 @@
+[package]
+name = "pack"
+version = "0.1.0"
+authors = ["Youssef A. Mehanna"]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Unpacking, signed packages and Git's files. no_std, safe Rust, testable on the host."
+
+[dependencies]
+fs = { path = "../fs" }
+seal = { path = "../seal" }

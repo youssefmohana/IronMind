@@ -80,16 +80,17 @@ def architecture() -> None:
     s = Svg(980, 690, "IronMind architecture: apps, crates, kernel, drivers, hardware")
     s.title("IronMind architecture", "Everything above the kernel is a plain Rust crate, tested on Linux with cargo test.")
     layers = [
-        ("WHAT YOU RUN", TEAL, [("Desktop", "11 apps"), ("Shell", "130 commands"), ("WebAssembly", "sandboxed"),
+        ("WHAT YOU RUN", TEAL, [("Desktop", "16 apps"), ("Shell", "140 commands"), ("WebAssembly", "sandboxed"),
                                 ("Windows .exe", "ring 3"), ("AI jobs", "chat · agents · train")]),
         ("CRATES WITHOUT HARDWARE ACCESS", VIOLET, [("ui", "drawing"), ("sh", "shell"), ("llm", "transformer"),
-                                                    ("ai", "admission"), ("fs", "crash-safe"), ("team", "agents"), ("pe", "Windows"), ("wasm", "sandbox")]),
+                                                    ("ai", "admission"), ("fs", "crash-safe"), ("team", "agents"), ("pe", "Windows"), ("wasm", "sandbox"),
+                                                    ("seal", "crypto"), ("pack", "packages")]),
         ("KERNEL · RUST · NO_STD", BLUE, [("Scheduler", "tasks, jobs, budgets"), ("Memory", "an arena per job"),
                                           ("User mode", "GDT, TSS, rights"), ("Helper cores", "shared AVX2 math"),
                                           ("Team", "work for others"), ("Users", "and rights")]),
         ("DRIVERS", AMBER, [("NVMe", "8 reads a doorbell"), ("Network", "virtio, TCP/IP"),
                             ("USB", "keyboard, mouse"), ("AC97 sound", None),
-                            ("Framebuffer", "4 buffers"), ("APIC timer", "100 Hz")]),
+                            ("Framebuffer", "4 buffers"), ("APIC timer", "100 to 1000 Hz")]),
     ]
     y = 96
     for label, color, items in layers:
@@ -133,15 +134,15 @@ def boot() -> None:
 
 def model() -> None:
     s = Svg(980, 470, "How IronMind loads a language model and writes each token")
-    s.title("A language model answering", "Qwen2.5-Coder 0.5B: loaded in 0.36 s, then about 27 ms a token.")
-    s.panel(32, 92, 420, 340, BLUE, "LOADING · 0.36 s")
+    s.title("A language model answering", "Qwen2.5-Coder 0.5B: loaded in 0.33 s, then about 26 ms a token.")
+    s.panel(32, 92, 420, 340, BLUE, "LOADING · 0.33 s")
     load = [("NVMe reads", "8 × 512 KB per doorbell"), ("CRC-32 on every core", "PCLMULQDQ, 64 bytes a step"),
             ("Convert weights", "packed as in the file, all cores"), ("Model in 1 GB pages", "few TLB misses")]
     for i, (n, sub) in enumerate(load):
         s.chip(52, 128 + i * 74, 380, 56, n, sub, BLUE)
         if i < 3:
             s.arrow(242, 186 + i * 74, 242, 200 + i * 74)
-    s.panel(500, 92, 448, 340, TEAL, "EACH TOKEN · ~27 ms · up to 8 agents a pass")
+    s.panel(500, 92, 448, 340, TEAL, "EACH TOKEN · ~26 ms · up to 8 agents a pass")
     tok = [("24 layers", "attention and MLP, AVX2 on every core"), ("Vocabulary guess", "top 2 bits, a quarter of the bytes"),
            ("2,048 best rows", "scored exactly"), ("Sample", "from the 20 most likely")]
     for i, (n, sub) in enumerate(tok):
@@ -194,7 +195,7 @@ def gpu() -> None:
 def team() -> None:
     s = Svg(980, 590, "A team of IronMind machines: greetings between all, commands from one to the others, answers back")
     s.title("Many machines, one team", "No server: each machine finds the others by itself, gives them work and takes work from them.")
-    s.panel(32, 92, 316, 300, TEAL, "DESKTOP · 4.1 MB · iron-4d01")
+    s.panel(32, 92, 316, 300, TEAL, "DESKTOP · 5.4 MB · iron-4d01")
     for i, (name, sub) in enumerate([("tell all run train", "every other machine at once"),
                                      ("tell any run bench", "the one with the most time"),
                                      ("ask What is a mutex?", "the one with a language model")]):
@@ -204,7 +205,7 @@ def team() -> None:
                                       ("iron-4d04", ("Trains", "as guest"), ("Language model", "answers for all"))]):
         y = 92 + i * 104
         color = VIOLET if i == 2 else BLUE
-        s.panel(600, y, 348, 92, color, f"NODE · 2.8 MB · {name}")
+        s.panel(600, y, 348, 92, color, f"NODE · 3.8 MB · {name}")
         s.chip(616, y + 34, 152, 46, *a, color)
         s.chip(780, y + 34, 152, 46, *b, color)
         s.arrow(352, 148 + i * 88, 596, y + 40)
@@ -245,17 +246,17 @@ def cell(s: Svg, cx, cy, r, color, strength=0.14) -> None:
 
 def highlights() -> None:
     """The main numbers around the logo. They come from docs/benchmarks.md."""
-    s = Svg(920, 452, "IronMind in numbers. A chat next to 4 busy programs keeps 95% of its speed, on Linux 49%. "
-            "8 agents at once: 101.5 tokens per second, Linux 43.0 as programs of their own. Loading a model: 0.36 s, Linux 0.52. "
-            "A command to 11 machines: 59 ms. A node boots with 96 MB. One chat alone: 36.7 tokens per second, Linux 40.4.")
+    s = Svg(920, 452, "IronMind in numbers. A chat next to 4 busy programs keeps 98% of its speed, on Linux 51%. "
+            "8 agents at once: 122 tokens per second, Linux 42 as programs of their own. A program cut off from the rest starts in 2.1 ms, with bubblewrap on Linux in 6.2 ms. "
+            "A command to 11 machines: 32 ms. A node boots with 96 MB. One chat alone: 38.8 tokens per second, Linux 41.1.")
     s.add(f'<rect width="920" height="452" rx="16" fill="{GROUND}"/>')
     r, dx = 116, 212
-    top = [("95%", "chat speed kept", "beside 4 busy programs", "Linux 49%", IRON),
-           ("101.5", "tokens/s, 8 agents", "sharing one model", "Linux 43.0", IRON),
-           ("0.36 s", "to load a model", "from a cold disk", "Linux 0.52 s", IRON),
-           ("59 ms", "a command", "to 11 other machines", "Linux not measured", MIND)]
+    top = [("98%", "chat speed kept", "beside 4 busy programs", "Linux 51%", IRON),
+           ("122", "tokens/s, 8 agents", "sharing one model", "Linux 42, unshared", IRON),
+           ("2.1 ms", "a safe start", "of a cut-off program", "bubblewrap 6.2 ms", IRON),
+           ("32 ms", "a command", "to 11 other machines", "Linux not measured", MIND)]
     low = [("96 MB", "of memory", "boots a node", "no disk needed", MIND), None,
-           ("36.7", "tokens/s, one chat", "alone on the PC", "Linux 40.4 wins", MUTED)]
+           ("38.8", "tokens/s, one chat", "alone on the PC", "Linux 41.1 wins", MUTED)]
     cells = [(460 + (i - 1.5) * dx, 134, c) for i, c in enumerate(top)] + [(460 + (i - 1) * dx, 318, c) for i, c in enumerate(low)]
     for cx, cy, c in cells:
         if c is None:
@@ -275,14 +276,14 @@ def highlights() -> None:
 
 def roadmap() -> None:
     """The council's plan. It comes from docs/interface-and-speed-plan.md."""
-    s = Svg(920, 300, "The plan in five steps. 0 Measure: a command for every number. 1 Feel: a key reaches the screen in 4 ms. "
-            "2 Agents: 32 at once. 3 Swarm: agents on several PCs. 4 Mixed work: the screen is the scheduler.")
+    s = Svg(920, 300, "The plan in five steps. Built: 0 Measure, a command for every number. 1 Feel, keys show within a frame. "
+            "2 Agents, 32 at once. 4 Mixed work, the screen is the scheduler. Next: 3 Swarm, agents on several PCs.")
     s.add(f'<rect width="920" height="300" rx="16" fill="{GROUND}"/>')
     s.text(32, 40, "The plan in five steps", 20, INK, 600)
-    s.text(888, 40, "Targets, not results", 15, "#a6adbd", 400, "end")
-    steps = [("0", "Measure", "a command for", "every number", IRON), ("1", "Feel", "key to screen", "in 4 ms, not 13–18", IRON),
-             ("2", "Agents", "32 at once,", "not 8", MIND), ("3", "Swarm", "agents spread", "over real PCs", MIND),
-             ("4", "Mixed work", "the screen is", "the scheduler", VIOLET)]
+    s.text(888, 40, "Four of five are built", 15, "#a6adbd", 400, "end")
+    steps = [("0", "Measure", "a command for", "every number", IRON), ("1", "Feel", "keys show", "within a frame", IRON),
+             ("2", "Agents", "32 at once,", "with shares", IRON), ("3", "Swarm", "next: agents", "over real PCs", MUTED),
+             ("4", "Mixed work", "the screen is", "the scheduler", IRON)]
     for i, (n, name, a, b, color) in enumerate(steps):
         cx = 100 + 180 * i
         if i:

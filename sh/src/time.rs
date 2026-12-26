@@ -41,6 +41,12 @@ pub fn date(seconds: u64) -> Date {
     }
 }
 
+/// A moment as "2026-12-16 20:05:09".
+pub fn stamp(seconds: u64) -> alloc::string::String {
+    let t = date(seconds);
+    alloc::format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
+}
+
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 pub const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",

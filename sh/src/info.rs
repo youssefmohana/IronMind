@@ -2,6 +2,7 @@
 //! shell itself.
 
 use crate::files::{self, columns, human};
+use crate::held;
 use crate::run::{Res, Run};
 use crate::time::{date as date_of, seconds, Date, DAYS, MONTHS};
 use crate::{math, say, text, Flow, MAX_VALUE};
@@ -13,7 +14,7 @@ pub struct Command {
     pub name: &'static str,
     group: usize,
     /// Arguments, for the help.
-    usage: &'static str,
+    pub usage: &'static str,
     pub about: &'static str,
     /// `None` for commands of the system, see `Os::system`.
     pub(crate) run: Option<fn(&mut Run, &[String]) -> Res>,
@@ -55,6 +56,10 @@ pub const COMMANDS: &[Command] = &[
     c("realpath", 0, "<path ...>", "the full path", files::realpath),
     c("write", 0, "<file> <text>", "write a line of text to a file", files::write),
     c("tee", 0, "[-a] <file ...>", "write the input to files and pass it on", files::tee),
+    c("try", 0, "<command ...>", "run a command, but hold what it does to files until accept", held::attempt),
+    c("review", 0, "[number] [path]", "show held changes, and the lines that differ", held::review),
+    c("accept", 0, "[number]", "make held changes real, all of them or none", held::accept),
+    c("discard", 0, "[number] [path ...]", "drop held changes, or only some paths", held::discard),
     system("edit", 0, "<file>", "open a file in the Editor window"),
     system("nano", 0, "<file>", "the same as edit"),
     system("vi", 0, "<file>", "the same as edit"),
@@ -84,6 +89,7 @@ pub const COMMANDS: &[Command] = &[
     c("shuf", 1, "[-n count] [-e] [file | word ...]", "mix lines", text::shuf),
     c("cmp", 1, "<file> <file>", "find the first difference", text::cmp),
     c("diff", 1, "[-q] <file> <file>", "show the differences between files", text::diff),
+    c("git", 1, "<init | status | add | commit | log | show | diff | branch | switch | restore | merge | config> [...]", "keep the history of a folder, as Git does everywhere", crate::git::git),
     c("hexdump", 1, "[-n bytes] [file ...]", "show bytes", text::hexdump),
     c("xxd", 1, "[-l bytes] [file ...]", "the same as hexdump", text::hexdump),
     c("strings", 1, "[-n length] [file ...]", "find text in any file", text::strings),
@@ -115,16 +121,19 @@ pub const COMMANDS: &[Command] = &[
     system("lsusb", 2, "", "list USB keyboards and mice"),
     c("lsblk", 2, "", "list disks", lsblk),
     system("dmesg", 2, "", "show recent system messages"),
+    system("frames", 2, "", "how long keys and the mouse took to show, and why the late ones did"),
     c("sync", 2, "", "does nothing: every change is on the disk at once", nothing),
     c("sleep", 2, "<seconds>", "wait", sleep),
     system("reboot", 2, "", "restart"),
     system("shutdown", 2, "", "switch off"),
     system("poweroff", 2, "", "the same as shutdown"),
-    system("run", 3, "train | infer | bench [n] | hog | spin [--mem 16M] [--prio low|normal|high] [--wait]", "queue an AI job, with --wait show its result"),
+    system("run", 3, "train | infer | bench [n] | hog | spin [--mem 16M] [--cpu 50%] [--prio low|normal|high] [--wait]", "queue an AI job, with --wait show its result"),
     system("chat", 3, "[model.gguf] [--seed n]", "load a language model, by default the first in /models; a seed repeats answers"),
-    system("app", 3, "<file.wasm | hello> [args] [--mem 16M]", "run a WebAssembly app from /apps"),
+    system("app", 3, "<file.wasm | file.exe | hello> [args] [--mem 16M] [--cpu 50%] [--direct]", "run an app from /apps; what it does to files is held, unless --direct"),
+    system("iron", 3, "build | test | run | watch | fix | add | list | inspect | help", "build projects, install and run sandboxed apps; iron help lists it all"),
     system("ask", 3, "<question>", "ask the loaded model, or one that another machine of the team has loaded"),
-    system("agents", 3, "<1 to 8>", "several agents ask the loaded model at once, a benchmark and test"),
+    system("agent", 3, "<question> | show | share | pause | resume | stop <no>", "start an agent on the loaded model, or change one: agent share 3 4 gives number 3 four shares"),
+    system("agents", 3, "[1 to 32]", "list the agents, or measure that many at once"),
     system("su", 2, "[user]", "become another user, exit to come back"),
     system("passwd", 2, "[user]", "set a password"),
     system("useradd", 2, "<name>", "add a user with a private home folder (root only)"),
@@ -159,6 +168,8 @@ pub const COMMANDS: &[Command] = &[
     c("true", 4, "", "succeed", nothing),
     c(":", 4, "", "the same as true", nothing),
     c("false", 4, "", "fail", |_, _| Ok(1)),
+    system("theme", 4, "dark|light|contrast", "the colours of the desktop"),
+    c("keys", 4, "", "the keys of the desktop and the editor", keys),
     system("open", 4, "<app>", "open an app, for example: open music"),
 ];
 
@@ -763,4 +774,30 @@ fn leave(run: &mut Run, args: &[String]) -> Res {
         Flow::Break(_) | Flow::Continue(_) => 0,
         _ => number.unwrap_or(status),
     })
+}
+
+const KEYS: &str = "\
+The Windows key, or Caps Lock held down, with:
+  Enter terminal    E editor      D files       R held changes
+  A agents          C chat        T team        B builds
+  /       these keys
+  Space   windows share the screen, or float
+  arrows  go to the window on that side, or put a floating one there
+  Shift and arrows    windows change places
+  - =     a smaller or larger part for the first window
+  1 to 9  go to a workspace, with Shift take the window along
+  F full  M hide  Q close  L another theme
+Alone it opens the launcher. There, > runs a command, ? asks the model,
+@name sends a command to a machine, and a path opens the editor.
+
+In the editor, Ctrl with:
+  S save  Z undo  Y again  A all  X cut  C copy  V paste
+  F find  H replace  D the same word again  / comment
+  P open any file  Space let the model finish the line
+  PageUp PageDown other files  W close the file
+";
+
+fn keys(run: &mut Run, _: &[String]) -> Res {
+    say!(run, "{}", KEYS.trim_end());
+    Ok(0)
 }

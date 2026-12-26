@@ -1,0 +1,3 @@
+#!/bin/bash
+# IronMind benchmarks, see tools/iron.py.
+exec python3 "$(dirname "$(realpath "$0")")/tools/iron.py" "$@"

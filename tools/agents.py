@@ -5,12 +5,15 @@ Each agent asks one of three questions. Three setups, for each number of agents:
   Linux, batched     one process answers every agent (`chat ... agents`)
   IronMind           the `agents` command, 8 cores, in KVM
 It is also a test: every agent's answer must be byte for byte the same in all
-three, and the same as the question asked alone (seed 1).
+three, and the same as the question asked alone (seed 1). Each round starts with
+another setup, and each run after a pause, so none always gets the hottest processor.
 
 Run from the repository in WSL, after ./build.sh and
   cargo build --release -p llm --example chat
 Usage: python3 tools/agents.py [agent counts, default 1,4,8] [rounds, default 1]"""
 import os, re, select, statistics, subprocess, sys, time
+
+from quiet import quiet
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL = os.path.expanduser("~/.cache/rustos-models/qwen2.5-coder-0.5b.gguf")
@@ -19,6 +22,9 @@ EXE = os.path.join(TARGET, "release/examples/chat")
 QUESTIONS = ["What is the capital of France?", "Write a Python function that reverses a string.",
              "Explain what a hash table is in two sentences."]
 CORES = 8
+# What one chat process keeps for itself, measured with this model.
+PROCESS_MB = 350
+PAUSE = 5  # seconds for the processor to cool down
 
 
 def fnv(data: bytes) -> str:
@@ -92,16 +98,28 @@ def ironmind(n):
         p.wait(60)
 
 
+def fits(n):
+    """Whether n chat processes fit, with some room: without it Linux once ended half of WSL."""
+    free = int(re.search(r"MemAvailable: +(\d+) kB", open("/proc/meminfo").read())[1]) // 1024
+    return n * PROCESS_MB < free * 0.8
+
+
 def main():
     counts = [int(c) for c in (sys.argv[1] if len(sys.argv) > 1 else "1,4,8").split(",")]
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     setups = {"Linux, processes": linux_processes, "Linux, batched": linux_batched, "IronMind": ironmind}
     results, failures = {}, []
-    for _ in range(rounds):
+    for r in range(rounds):
+        turn = list(setups.items())
+        turn = turn[r % 3:] + turn[:r % 3]
         for n in counts:
             answers = {}
-            for name, run in setups.items():
-                agents, total = run(n)
+            for name, run in turn:
+                if run is linux_processes and not fits(n):
+                    print(f"{n} agents, {name}: not run, {n} times {PROCESS_MB} MB do not fit into the free memory", flush=True)
+                    continue
+                time.sleep(PAUSE)
+                agents, total = quiet(lambda: run(n))
                 assert len(agents) == n, f"{name}: {len(agents)} of {n} agents reported"
                 tokens = sum(a["tokens"] for a in agents)
                 results.setdefault((n, name), []).append((tokens / total, statistics.median(a["first"] for a in agents),

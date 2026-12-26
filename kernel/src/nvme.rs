@@ -60,11 +60,13 @@ pub struct Nvme {
 }
 
 // Only reached through the storage lock.
+// SAFETY: see above.
 unsafe impl Send for Nvme {}
 
 /// Page-aligned, zeroed, and never freed.
 fn pages(count: usize) -> Option<*mut u8> {
     let layout = Layout::from_size_align(count * BLOCK, BLOCK).ok()?;
+    // SAFETY: the size is not zero.
     let p = unsafe { alloc_zeroed(layout) };
     (!p.is_null()).then_some(p)
 }
@@ -109,6 +111,7 @@ impl Nvme {
             dead: false,
         };
         for i in 1..BUFFER_BLOCKS {
+            // SAFETY: the list has a page, 512 entries.
             unsafe { d.page_list.add(i - 1).write((d.buffer as usize + i * BLOCK) as u64) };
         }
 
@@ -142,16 +145,21 @@ impl Nvme {
         let buffer = d.buffer as u64;
         // Identify the controller.
         d.run(false, 0x06, 0, buffer, 0, [1, 0, 0]).map_err(failed)?;
+        // SAFETY: the buffer is far larger than the 4096 bytes that this answer has. `run` has seen
+        // the disk finish.
         let max_transfer = unsafe { d.buffer.add(77).read() };
         if max_transfer != 0 {
             d.max_blocks = BUFFER_BLOCKS.min(1 << max_transfer.min(10));
             d.max_direct = DIRECT_BLOCKS.min(1 << max_transfer.min(10));
         }
+        // SAFETY: as above.
         d.has_cache = unsafe { d.buffer.add(525).read() } & 1 == 1;
         // Identify namespace 1.
         d.run(false, 0x06, 1, buffer, 0, [0, 0, 0]).map_err(failed)?;
+        // SAFETY: as above.
         let sectors = unsafe { (d.buffer as *const u64).read() };
         let format = unsafe { d.buffer.add(26).read() } & 15;
+        // SAFETY: 16 formats of 4 bytes each end at 192.
         let layout = unsafe { (d.buffer.add(128 + 4 * format as usize) as *const u32).read() };
         let shift = layout >> 16 & 0xFF;
         if layout & 0xFFFF != 0 || !(9..=12).contains(&shift) {
@@ -169,9 +177,12 @@ impl Nvme {
     }
 
     fn reg(&self, at: usize) -> u32 {
+        // SAFETY: `regs` is where the PCI settings say that the disk's registers are, and `at` is
+        // one of the constants above.
         unsafe { ((self.regs + at) as *const u32).read_volatile() }
     }
     fn set_reg(&self, at: usize, v: u32) {
+        // SAFETY: as in `reg`.
         unsafe { ((self.regs + at) as *mut u32).write_volatile(v) }
     }
 
@@ -189,6 +200,8 @@ impl Nvme {
         (c[6], c[7]) = (data as u32, (data >> 32) as u32);
         (c[8], c[9]) = (data2 as u32, (data2 >> 32) as u32);
         c[10..13].copy_from_slice(&extra);
+        // SAFETY: `tail` stays below ENTRIES, which a page holds. The disk reads it only after
+        // `ring`.
         unsafe { q.commands.add(q.tail as usize).write_volatile(c) };
         q.tail = (q.tail + 1) % ENTRIES;
     }
@@ -196,6 +209,7 @@ impl Nvme {
     fn ring(&mut self, io: bool) {
         let tail = if io { self.io.tail } else { self.admin.tail };
         fence(Ordering::SeqCst);
+        // SAFETY: see `doorbell`: one of the disk's registers.
         unsafe { self.doorbell(io, 0).write_volatile(tail as u32) };
     }
 
@@ -203,18 +217,22 @@ impl Nvme {
     fn reap(&mut self, io: bool) -> Result<()> {
         let acknowledge = self.doorbell(io, 1);
         let q = if io { &mut self.io } else { &mut self.admin };
+        // SAFETY: `head` stays below ENTRIES, which a page holds.
         let status = unsafe { &raw const (*q.completions.add(q.head as usize))[3] };
         let phase = q.phase;
+        // SAFETY: as above; the disk may write it at any time, so every read is a real one.
         if !wait(TIMEOUT_US, || unsafe { status.read_volatile() } >> 16 & 1 == phase) {
             self.stop();
             return Err(Error::Disk);
         }
         fence(Ordering::SeqCst);
+        // SAFETY: as above.
         let code = unsafe { status.read_volatile() } >> 17 & 0x7FF;
         q.head = (q.head + 1) % ENTRIES;
         if q.head == 0 {
             q.phase ^= 1;
         }
+        // SAFETY: as in `ring`.
         unsafe { acknowledge.write_volatile(q.head as u32) };
         if code == 0 {
             Ok(())
@@ -254,6 +272,8 @@ impl Nvme {
             next
         } else {
             for (i, p) in (next..end).step_by(BLOCK).enumerate() {
+                // SAFETY: `list` has a page, and callers send at most `max_direct` blocks, 512 at
+                // most.
                 unsafe { list.add(i).write(p) };
             }
             list as u64
@@ -270,6 +290,7 @@ impl Nvme {
         for group in buf.chunks_mut(step * DEPTH) {
             let mut sent = 0;
             for (i, part) in group.chunks_mut(step).enumerate() {
+                // SAFETY: there are DEPTH lists, and a group has at most as many parts.
                 let (at, list) = (part.as_mut_ptr() as u64, unsafe { self.lists.add(i * BLOCK / 8) });
                 let second = Self::pages_after(at, part.len(), list);
                 let sector = block * self.sectors;
@@ -326,6 +347,7 @@ impl Disk for Nvme {
         let step = self.max_blocks;
         for (i, part) in buf.chunks_mut(step * BLOCK).enumerate() {
             self.transfer(2, block + (i * step) as u64, part.len() / BLOCK)?;
+            // SAFETY: `part` is at most `max_blocks`, which the buffer holds.
             unsafe { core::ptr::copy_nonoverlapping(self.buffer, part.as_mut_ptr(), part.len()) };
         }
         Ok(())
@@ -334,6 +356,7 @@ impl Disk for Nvme {
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<()> {
         let step = self.max_blocks;
         for (i, part) in buf.chunks(step * BLOCK).enumerate() {
+            // SAFETY: as in `read`.
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buffer, part.len()) };
             self.transfer(1, block + (i * step) as u64, part.len() / BLOCK)?;
         }

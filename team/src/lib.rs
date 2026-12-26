@@ -5,52 +5,38 @@
 //! the host. Machines of a team share one secret key. Who does not know it can
 //! neither read requests nor make a machine do anything.
 //!
-//! The cryptography is HMAC-SHA256 throughout: as a signature, to derive keys, and
-//! in counter mode as a cipher (encrypt, then sign).
-//! shortcut: written here and not audited, and whoever learns the key can read
-//! recorded traffic; use a TLS library before trusting it on the open internet.
+//! Greetings are signed with HMAC-SHA256. A connection has a key of its own, from the
+//! team's key and an X25519 agreement with secrets that both sides forget afterwards:
+//! whoever learns the team's key later cannot read recorded traffic. Messages are
+//! sealed with ChaCha20-Poly1305 (the `seal` crate).
+//! shortcut: written here and not audited; use a TLS library before trusting it on
+//! the open internet.
 
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod files;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use sh::Sha256;
+use sh::{hmac, Sha256};
 
 /// Where greetings go (UDP) and requests come in (TCP).
 pub const PORT: u16 = 7770;
 /// The longest command, and the longest part of an answer.
 pub const MOST: usize = 16 << 10;
-pub const NONCE: usize = 16;
+/// What each side says first: a public key made for this connection alone.
+pub const HELLO: usize = 32;
+/// Bytes of a greeting's signature.
 const TAG: usize = 16;
-/// Length and signature around each message.
-const AROUND: usize = 4 + TAG;
+/// Length and tag around each message.
+const AROUND: usize = 4 + seal::TAG;
 /// A member that was not heard for this long is gone.
 pub const GONE_MS: u64 = 4000;
 /// More machines than this are not listed.
 pub const MOST_MEMBERS: usize = 64;
 const SHORTEST_KEY: usize = 16;
 const LONGEST_NAME: usize = 24;
-
-fn hmac(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
-    let pad = |with: u8| {
-        let mut block = [with; 64];
-        block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
-        block
-    };
-    let mut inner = Sha256::new();
-    inner.add(&pad(0x36));
-    parts.iter().for_each(|p| inner.add(p));
-    let mut outer = Sha256::new();
-    outer.add(&pad(0x5C));
-    outer.add(&inner.digest());
-    outer.digest()
-}
-
-/// Compare in a time that does not tell where the difference is.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
 
 /// The secret of a team, made from its key text.
 #[derive(Clone)]
@@ -77,26 +63,18 @@ pub fn valid_name(name: &str) -> bool {
         && !["any", "all"].contains(&name)
 }
 
-/// One direction of a connection. Each message has its number in its signature, so
-/// none can be left out, repeated or moved.
+/// One direction of a connection. Each message is sealed with its number, so none can
+/// be left out, repeated or moved.
 struct Way {
-    cipher: [u8; 32],
-    sign: [u8; 32],
+    key: [u8; 32],
     count: u64,
 }
 
 impl Way {
-    fn new(secret: &[u8; 32], label: &[u8]) -> Self {
-        Way { cipher: hmac(secret, &[label, b"cipher"]), sign: hmac(secret, &[label, b"sign"]), count: 0 }
-    }
-    fn scramble(&self, data: &mut [u8]) {
-        for (i, block) in data.chunks_mut(32).enumerate() {
-            let stream = hmac(&self.cipher, &[&self.count.to_le_bytes(), &(i as u64).to_le_bytes()]);
-            block.iter_mut().zip(stream).for_each(|(b, s)| *b ^= s);
-        }
-    }
-    fn tag(&self, sealed: &[u8]) -> [u8; 32] {
-        hmac(&self.sign, &[&self.count.to_le_bytes(), sealed])
+    fn nonce(&self) -> [u8; 12] {
+        let mut n = [0; 12];
+        n[4..].copy_from_slice(&self.count.to_le_bytes());
+        n
     }
 }
 
@@ -112,64 +90,70 @@ pub enum Kind {
     Alive = 3,
     /// It has ended.
     End = 4,
+    /// Part of a file, for a build machine.
+    File = 5,
 }
 
-/// An encrypted connection. The machine that is called sends a nonce first, the
-/// caller answers with its own; the keys come from both, so nothing recorded from
-/// an earlier connection is of any use.
+/// An encrypted connection. The machine that is called sends its public key first, the
+/// caller answers with its own; the keys come from both, so nothing recorded from an
+/// earlier connection is of any use.
 pub struct Wire {
     send: Way,
     receive: Way,
 }
 
 impl Wire {
-    pub fn new(key: &Key, called: &[u8; NONCE], caller: &[u8; NONCE], i_called: bool) -> Self {
-        let secret = hmac(&key.0, &[b"wire", called, caller]);
-        let (to, from) = (Way::new(&secret, b"request"), Way::new(&secret, b"answer"));
-        if i_called { Wire { send: to, receive: from } } else { Wire { send: from, receive: to } }
+    /// `secret` is 32 random bytes, made for this connection and used once. What this
+    /// side sends for it is `seal::public(secret)`.
+    pub fn new(key: &Key, secret: &[u8; 32], theirs: &[u8; HELLO], i_called: bool) -> Result<Self, &'static str> {
+        let mine = seal::public(secret);
+        let shared = seal::agree(secret, theirs).ok_or(STRANGER)?;
+        let (called, caller) = if i_called { (theirs, &mine) } else { (&mine, theirs) };
+        let secret = hmac(&key.0, &[b"wire 2", called, caller, &shared]);
+        let way = |label: &[u8]| Way { key: hmac(&secret, &[label]), count: 0 };
+        let (to, from) = (way(b"request"), way(b"answer"));
+        Ok(if i_called { Wire { send: to, receive: from } } else { Wire { send: from, receive: to } })
     }
 
     /// Add a message to `out`. `text` is at most `MOST` bytes.
     pub fn seal(&mut self, kind: Kind, text: &[u8], out: &mut Vec<u8>) {
         debug_assert!(text.len() <= MOST);
+        let len = (text.len() as u32 + 1).to_le_bytes();
+        out.extend_from_slice(&len);
         let start = out.len();
-        out.extend_from_slice(&(text.len() as u32 + 1).to_le_bytes());
         out.push(kind as u8);
         out.extend_from_slice(text);
-        self.send.scramble(&mut out[start + 4..]);
-        let tag = self.send.tag(&out[start..]);
-        out.extend_from_slice(&tag[..TAG]);
+        seal::seal(&self.send.key, &self.send.nonce(), &len, out, start);
         self.send.count += 1;
     }
 
     /// Take the next message out of `from`, if all of it has arrived.
     pub fn open(&mut self, from: &mut Vec<u8>) -> Result<Option<(Kind, Vec<u8>)>, &'static str> {
-        let Some(len) = from.first_chunk::<4>() else { return Ok(None) };
-        let len = u32::from_le_bytes(*len) as usize;
+        let Some(head) = from.first_chunk::<4>() else { return Ok(None) };
+        let len = u32::from_le_bytes(*head) as usize;
         if !(1..=MOST + 1).contains(&len) {
-            return Err("the other machine does not have this team's key");
+            return Err(STRANGER);
         }
         if from.len() < len + AROUND {
             return Ok(None);
         }
-        let tag = self.receive.tag(&from[..4 + len]);
-        if !same(&tag[..TAG], &from[4 + len..len + AROUND]) {
-            return Err("the other machine does not have this team's key");
-        }
-        let mut text = from[4..4 + len].to_vec();
+        let (key, nonce) = (&self.receive.key, self.receive.nonce());
+        let mut text = seal::open(key, &nonce, &from[..4], &from[4..len + AROUND]).ok_or(STRANGER)?;
         from.drain(..len + AROUND);
-        self.receive.scramble(&mut text);
         self.receive.count += 1;
         let kind = match text.remove(0) {
             1 => Kind::Run,
             2 => Kind::Out,
             3 => Kind::Alive,
             4 => Kind::End,
+            5 => Kind::File,
             _ => return Err("the other machine speaks a newer version"),
         };
         Ok(Some((kind, text)))
     }
 }
+
+const STRANGER: &str = "the other machine does not have this team's key";
 
 /// How a machine is doing, as it tells the others every second.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -234,7 +218,7 @@ type Heard = ([u8; 6], u64, u64, Status);
 
 fn read_greeting(key: &Key, bytes: &[u8]) -> Option<Heard> {
     let (body, tag) = bytes.split_at_checked(bytes.len().checked_sub(TAG)?)?;
-    if !body.starts_with(MAGIC) || !same(&hmac(&key.0, &[b"greeting", body])[..TAG], tag) {
+    if !body.starts_with(MAGIC) || !seal::same(&hmac(&key.0, &[b"greeting", body])[..TAG], tag) {
         return None;
     }
     let mut r = Reader(&body[MAGIC.len()..]);
@@ -351,8 +335,8 @@ mod tests {
         Status { name: name.into(), cores, load, free_mb: 100, total_mb: 200, ..Status::default() }
     }
     fn wires() -> (Wire, Wire) {
-        let (a, b) = ([1; NONCE], [2; NONCE]);
-        (Wire::new(&key(), &a, &b, true), Wire::new(&key(), &a, &b, false))
+        let (a, b) = ([1; 32], [2; 32]);
+        (Wire::new(&key(), &a, &seal::public(&b), true).unwrap(), Wire::new(&key(), &b, &seal::public(&a), false).unwrap())
     }
 
     #[test]
@@ -403,8 +387,10 @@ mod tests {
         assert!(called.open(&mut twice).is_err(), "a repeated message");
         // Another connection, another key, and an answer sent back as a request.
         let other = Key::new("another team's key").unwrap();
-        assert!(Wire::new(&key(), &[3; NONCE], &[2; NONCE], false).open(&mut line.clone()).is_err());
-        assert!(Wire::new(&other, &[1; NONCE], &[2; NONCE], false).open(&mut line.clone()).is_err());
+        let caller = seal::public(&[2; 32]);
+        assert!(Wire::new(&key(), &[3; 32], &caller, false).unwrap().open(&mut line.clone()).is_err());
+        assert!(Wire::new(&other, &[1; 32], &caller, false).unwrap().open(&mut line.clone()).is_err());
+        assert!(Wire::new(&key(), &[1; 32], &[0; 32], false).is_err(), "a key that would give everyone the same secret");
         assert!(wires().0.open(&mut line.clone()).is_err());
     }
 

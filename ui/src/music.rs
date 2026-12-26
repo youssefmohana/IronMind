@@ -1,8 +1,9 @@
 //! The music player. It computes the sound of old melodies itself, with whole
 //! numbers only, because the kernel has no hardware floating point.
 
+use crate::theme::{paint, theme};
 use crate::canvas::{mix, Font, Rect};
-use crate::desktop::{theme, Action, Ui};
+use crate::desktop::{Action, Ui};
 use crate::{Key, System};
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -25,7 +26,7 @@ const SONGS: [Song; 5] = [
         title: "Ode to Joy",
         composer: "Ludwig van Beethoven",
         speed: 264,
-        colors: (0xFF4F8B, 0xFF9F45),
+        colors: paint::COVERS[0],
         parts: [
             "E4:2 E4:2 F4:2 G4:2 G4:2 F4:2 E4:2 D4:2 C4:2 C4:2 D4:2 E4:2 E4:3 D4 D4:4 \
              E4:2 E4:2 F4:2 G4:2 G4:2 F4:2 E4:2 D4:2 C4:2 C4:2 D4:2 E4:2 D4:3 C4 C4:4 \
@@ -41,7 +42,7 @@ const SONGS: [Song; 5] = [
         title: "F\u{fc}r Elise",
         composer: "Ludwig van Beethoven",
         speed: 380,
-        colors: (0x7C5CFF, 0x3CC8F4),
+        colors: paint::COVERS[1],
         parts: [
             "E5 D#5 E5 D#5 E5 B4 D5 C5 A4:2 - C4 E4 A4 B4:2 - E4 G#4 B4 C5:2 - E4 E5 D#5 \
              E5 D#5 E5 B4 D5 C5 A4:2 - C4 E4 A4 B4:2 - E4 C5 B4 A4:4 \
@@ -57,7 +58,7 @@ const SONGS: [Song; 5] = [
         title: "Minuet in G",
         composer: "Christian Petzold",
         speed: 250,
-        colors: (0xFFB03A, 0xF2603C),
+        colors: paint::COVERS[2],
         parts: [
             "D5:2 G4 A4 B4 C5 D5:2 G4:2 G4:2 E5:2 C5 D5 E5 F#5 G5:2 G4:2 G4:2 \
              C5:2 D5 C5 B4 A4 B4:2 C5 B4 A4 G4 F#4:2 G4 A4 B4 G4 A4:6 \
@@ -71,7 +72,7 @@ const SONGS: [Song; 5] = [
         title: "Canon in D",
         composer: "Johann Pachelbel",
         speed: 120,
-        colors: (0x2BD9A4, 0x2563C9),
+        colors: paint::COVERS[3],
         parts: [
             "F#5:2 E5:2 D5:2 C#5:2 B4:2 A4:2 B4:2 C#5:2 D5:2 C#5:2 B4:2 A4:2 G4:2 F#4:2 G4:2 E4:2 \
              D4 F#4 A4 G4 F#4 D4 F#4 E4 D4 B3 D4 A4 G4 B4 A4 G4 \
@@ -85,7 +86,7 @@ const SONGS: [Song; 5] = [
         title: "Twinkle, Twinkle",
         composer: "Traditional",
         speed: 130,
-        colors: (0x4F9DFF, 0x9B5CFF),
+        colors: paint::COVERS[4],
         parts: [
             "C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2 \
              G4 G4 F4 F4 E4 E4 D4:2 G4 G4 F4 F4 E4 E4 D4:2 \
@@ -292,7 +293,9 @@ impl Music {
     }
 
     /// Give the sound card what it has room for.
-    pub fn feed(&mut self, sys: &mut impl System) {
+    /// Whether the window looks different now. The bars fall for a while after the music.
+    pub fn feed(&mut self, sys: &mut impl System) -> bool {
+        let changes = self.playing || self.bars.iter().any(|b| *b != 0);
         let mut now = [0; BANDS];
         if self.playing {
             let waiting = sys.play(&mut |rate, out| {
@@ -316,6 +319,7 @@ impl Music {
         for (bar, now) in self.bars.iter_mut().zip(now) {
             *bar = now.max(*bar * 3 / 4);
         }
+        changes
     }
 
     pub fn stop(&mut self, sys: &mut impl System) {
@@ -388,27 +392,27 @@ impl Music {
         // Cover and title.
         let cover = Rect::new(left.x, left.y, 150, 150);
         draw_cover(ui, cover, 14, song.colors);
-        note_sign(ui, cover.x + 75, cover.y + 75, 10, 0xFFFFFF);
+        note_sign(ui, cover.x + 75, cover.y + 75, 10, paint::WHITE);
         let x = cover.right() + 22;
         let room = left.right() - x;
-        ui.canvas.text(x, cover.y + 8, "NOW PLAYING", theme::DIM, Font::Small);
-        ui.canvas.text(x, cover.y + 28, &Font::Large.fit(song.title, room), theme::TEXT, Font::Large);
-        ui.canvas.text(x, cover.y + 62, &Font::Regular.fit(song.composer, room), theme::DIM, Font::Regular);
+        ui.canvas.text(x, cover.y + 8, "NOW PLAYING", theme().dim, Font::Small);
+        ui.canvas.text(x, cover.y + 28, &Font::Large.fit(song.title, room), theme().text, Font::Large);
+        ui.canvas.text(x, cover.y + 62, &Font::Regular.fit(song.composer, room), theme().dim, Font::Regular);
         let (dot, text) = match card {
-            Some(name) => (theme::TEAL, format!("{name}, {} Hz", self.rate)),
-            None => (theme::RED, String::from("No sound card found")),
+            Some(name) => (theme().teal, format!("{name}, {} Hz", self.rate)),
+            None => (theme().red, String::from("No sound card found")),
         };
         ui.canvas.disc(x * 16 + 64, (cover.y + 112) * 16, 64, dot);
-        ui.canvas.text(x + 16, cover.y + 105, &Font::Small.fit(&text, room - 16), theme::DIM, Font::Small);
+        ui.canvas.text(x + 16, cover.y + 105, &Font::Small.fit(&text, room - 16), theme().dim, Font::Small);
 
         // Buttons at the bottom.
         let (cx, cy) = (left.x + left.w * 2 / 5, left.bottom() - 28);
         let round = |ui: &mut Ui, x: i32, radius: i32, action, primary: bool| {
             let color = match (primary, ui.hovers(action)) {
-                (true, false) => theme::ACCENT,
-                (true, true) => theme::ACCENT_HOVER,
-                (false, false) => theme::BUTTON,
-                (false, true) => theme::BUTTON_HOVER,
+                (true, false) => theme().accent,
+                (true, true) => theme().accent_hover,
+                (false, false) => theme().button,
+                (false, true) => theme().button_hover,
             };
             ui.canvas.disc(x * 16, cy * 16, radius * 16, color);
             ui.hit(Rect::new(x - radius, cy - radius, 2 * radius, 2 * radius), action);
@@ -417,24 +421,24 @@ impl Music {
         round(ui, cx - 62, 19, Action::Previous, false);
         round(ui, cx + 62, 19, Action::Next, false);
         if self.playing {
-            ui.canvas.round(Rect::new(cx - 8, cy - 9, 5, 18), 2, 0xFFFFFF);
-            ui.canvas.round(Rect::new(cx + 3, cy - 9, 5, 18), 2, 0xFFFFFF);
+            ui.canvas.round(Rect::new(cx - 8, cy - 9, 5, 18), 2, paint::WHITE);
+            ui.canvas.round(Rect::new(cx + 3, cy - 9, 5, 18), 2, paint::WHITE);
         } else {
             triangle(ui, cx + 1, cy, 9, 1);
         }
         for side in [-1, 1] {
             triangle(ui, cx + side * 61, cy, 7, side);
-            ui.canvas.round(Rect::new(cx + side * 70 - 1, cy - 7, 3, 14), 1, 0xFFFFFF);
+            ui.canvas.round(Rect::new(cx + side * 70 - 1, cy - 7, 3, 14), 1, paint::WHITE);
         }
         // Volume.
         let vx = cx + 104;
         let bar = Rect::new(vx + 18, cy - 2, (left.right() - vx - 24).clamp(20, 110), 4);
-        note_sign(ui, vx + 4, cy, 2, theme::DIM);
+        note_sign(ui, vx + 4, cy, 2, theme().dim);
         self.volume_bar = bar;
-        ui.canvas.round(bar, 2, theme::LINE);
+        ui.canvas.round(bar, 2, theme().line);
         let filled = bar.w * self.volume / 100;
-        ui.canvas.round(Rect::new(bar.x, bar.y, filled, 4), 2, theme::DIM);
-        ui.canvas.disc((bar.x + filled) * 16, cy * 16, 5 * 16, theme::TEXT);
+        ui.canvas.round(Rect::new(bar.x, bar.y, filled, 4), 2, theme().dim);
+        ui.canvas.disc((bar.x + filled) * 16, cy * 16, 5 * 16, theme().text);
         ui.hit(Rect::new(bar.x - 6, cy - 12, bar.w + 12, 24), Action::Volume);
 
         // Progress.
@@ -443,17 +447,17 @@ impl Music {
             let s = samples / self.rate as u64;
             format!("{}:{:02}", s / 60, s % 60)
         };
-        ui.canvas.text(line.x, line.y - 20, &time(at), theme::DIM, Font::Small);
+        ui.canvas.text(line.x, line.y - 20, &time(at), theme().dim, Font::Small);
         let total = time(self.length());
-        ui.canvas.text(line.right() - Font::Small.width(&total), line.y - 20, &total, theme::DIM, Font::Small);
-        ui.canvas.round(line, 2, theme::LINE);
+        ui.canvas.text(line.right() - Font::Small.width(&total), line.y - 20, &total, theme().dim, Font::Small);
+        ui.canvas.round(line, 2, theme().line);
         let done = (line.w as u64 * at.min(self.length()) / self.length()) as i32;
-        ui.canvas.round(Rect::new(line.x, line.y, done.max(4), 5), 2, theme::ACCENT);
+        ui.canvas.round(Rect::new(line.x, line.y, done.max(4), 5), 2, theme().accent);
 
         // The tones that sound right now.
         let show = Rect::new(left.x, cover.bottom() + 14, left.w, line.y - 28 - cover.bottom() - 14);
         if show.h > 30 {
-            ui.canvas.round(show, 10, theme::CARD);
+            ui.canvas.round(show, 10, theme().card);
             let inner = show.inset(14);
             let each = inner.w / BANDS as i32;
             let start = inner.x + (inner.w - each * BANDS as i32) / 2;
@@ -465,27 +469,27 @@ impl Music {
         }
 
         // All songs.
-        ui.canvas.round(list, 10, theme::CARD);
-        ui.canvas.text(list.x + 14, list.y + 14, "Playlist", theme::TEXT, Font::Bold);
+        ui.canvas.round(list, 10, theme().card);
+        ui.canvas.text(list.x + 14, list.y + 14, "Playlist", theme().text, Font::Bold);
         let count = format!("{} songs", SONGS.len());
-        ui.canvas.text(list.right() - 14 - Font::Small.width(&count), list.y + 15, &count, theme::DIM, Font::Small);
+        ui.canvas.text(list.right() - 14 - Font::Small.width(&count), list.y + 15, &count, theme().dim, Font::Small);
         for (i, s) in SONGS.iter().enumerate() {
             let row = Rect::new(list.x + 6, list.y + 42 + 52 * i as i32, list.w - 12, 48);
             if row.bottom() > list.bottom() {
                 break;
             }
             if i == playing || ui.hovers(Action::Song(i)) {
-                ui.canvas.round(row, 8, theme::BUTTON);
+                ui.canvas.round(row, 8, theme().button);
             }
             if i == playing {
-                ui.canvas.round(Rect::new(row.x, row.y + 10, 3, 28), 1, theme::ACCENT);
+                ui.canvas.round(Rect::new(row.x, row.y + 10, 3, 28), 1, theme().accent);
             }
             let cover = Rect::new(row.x + 10, row.y + 8, 32, 32);
             draw_cover(ui, cover, 7, s.colors);
-            note_sign(ui, cover.x + 16, cover.y + 16, 3, 0xFFFFFF);
+            note_sign(ui, cover.x + 16, cover.y + 16, 3, paint::WHITE);
             let room = row.right() - cover.right() - 18;
-            ui.canvas.text(cover.right() + 10, row.y + 7, &Font::Regular.fit(s.title, room), theme::TEXT, Font::Regular);
-            ui.canvas.text(cover.right() + 10, row.y + 27, &Font::Small.fit(s.composer, room), theme::DIM, Font::Small);
+            ui.canvas.text(cover.right() + 10, row.y + 7, &Font::Regular.fit(s.title, room), theme().text, Font::Regular);
+            ui.canvas.text(cover.right() + 10, row.y + 27, &Font::Small.fit(s.composer, room), theme().dim, Font::Small);
             ui.hit(row, Action::Song(i));
         }
     }
@@ -519,7 +523,7 @@ fn triangle(ui: &mut Ui, x: i32, y: i32, s: i32, side: i32) {
     for dy in -s..=s {
         let long = (s - dy.abs()) * 2 * 14 / 16 * 16;
         let from = (x - side * (s * 3 / 4)) * 16;
-        ui.canvas.line((from, (y + dy) * 16), (from + side * long, (y + dy) * 16), 16, 0xFFFFFF);
+        ui.canvas.line((from, (y + dy) * 16), (from + side * long, (y + dy) * 16), 16, paint::WHITE);
     }
 }
 

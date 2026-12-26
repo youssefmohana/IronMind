@@ -145,6 +145,7 @@ impl System for Host {
         let row = |id, name, state, peak: usize, budget: usize, cpu_ms| JobRow {
             id, name, state, priority: "normal", budget: budget << 20, peak: peak << 10, cpu_ms,
             active: state == "running" || state == "queued",
+            said: String::new(),
         };
         vec![
             row(1, "train", "done", 196, 8, 2310),

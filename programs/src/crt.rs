@@ -32,6 +32,7 @@ extern "system" {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
+    // SAFETY: never returns, and takes no address.
     unsafe { ExitProcess(3) }
 }
 

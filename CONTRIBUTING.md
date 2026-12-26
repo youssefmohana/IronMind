@@ -14,8 +14,10 @@ Thanks for wanting to help. IronMind is an operating system on its own Rust kern
 
 ## Where code lives
 
-- `kernel/` touches hardware: boot, memory, tasks, drivers. It is tested by booting it: `python3 test.py` (or `test.py chat`, `windows`, `apps`, `users`, `arabic`, `net`, `music`).
+- `kernel/` touches hardware: boot, memory, tasks, drivers. It is tested by booting it: `python3 test.py` (or `test.py chat`, `windows`, `apps`, `users`, `held`, `attacks`, `budgets`, `rights`, `builds`, `desk`, `team`, `fix`, `arabic`, `net`, `music`).
 - Every other crate (`sh`, `fs`, `llm`, `ai`, `ui`, `pe`, `wasm`, `bench`, `rt`) has no hardware access and is tested with `cargo test`.
+
+`./iron bench security` measures the attacks, and `./iron bench unsafe` counts unsafe blocks. Every one of them has a written reason, so a new one without it stands out.
 
 ## Making a change
 

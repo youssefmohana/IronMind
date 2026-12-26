@@ -8,14 +8,19 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod compare;
 mod complete;
 mod files;
+mod git;
+mod held;
 mod info;
 pub mod math;
 mod options;
 mod parse;
+mod problems;
 mod regex;
 mod run;
+mod scrypt;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -24,6 +29,8 @@ pub mod time;
 pub use complete::{complete, is_command, Completion};
 pub use info::{Command, COMMANDS};
 pub use parse::is_name;
+pub use problems::{problems, Problem};
+pub use scrypt::{hmac, scrypt};
 pub use text::Sha256;
 
 use alloc::collections::BTreeMap;
@@ -63,6 +70,25 @@ pub struct Facts {
     pub load: u32,
 }
 
+/// Changes to files that wait for a yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub id: u32,
+    /// What made them.
+    pub name: String,
+    pub owner: String,
+    /// Files and folders that differ.
+    pub changes: usize,
+}
+
+/// One of them. `None` is "not there".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub path: String,
+    pub before: Option<Item>,
+    pub after: Option<Item>,
+}
+
 /// What the shell needs from the system. Paths are absolute and clean.
 pub trait Os {
     fn list(&mut self, path: &str) -> Result<Vec<Item>, String>;
@@ -98,6 +124,29 @@ pub trait Os {
     }
     fn chown(&mut self, _path: &str, _user: &str) -> Result<(), String> {
         Err("files have no owners here".into())
+    }
+    /// From now until `release`, every change to files is held. Returns its number.
+    fn hold(&mut self, _name: &str) -> Result<u32, String> {
+        Err("changes cannot be held here".into())
+    }
+    fn release(&mut self) {}
+    fn held(&mut self) -> Result<Vec<Held>, String> {
+        Err("changes cannot be held here".into())
+    }
+    fn changes(&mut self, _id: u32) -> Result<Vec<Changed>, String> {
+        self.held().map(|_| Vec::new())
+    }
+    /// A changed file as it was `before`, or as it would be.
+    fn read_held(&mut self, _id: u32, _before: bool, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        self.read(path, limit)
+    }
+    /// Make held changes real, all or none. Returns how many.
+    fn accept(&mut self, _id: u32) -> Result<usize, String> {
+        self.held().map(|_| 0)
+    }
+    /// Drop held changes, or only those at and below `path`.
+    fn discard(&mut self, _id: u32, _path: Option<&str>) -> Result<(), String> {
+        self.held().map(|_| ())
     }
     /// Everything below a folder, absolute paths, in one go, or `None` to make
     /// the shell list one folder at a time. Leaves out what may not be read.

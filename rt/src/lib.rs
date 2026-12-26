@@ -89,10 +89,12 @@ pub unsafe fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
 }
 
 pub fn write(bytes: &[u8]) {
+    // SAFETY: the call reads `bytes`, and nothing else.
     unsafe { syscall(call::WRITE, bytes.as_ptr() as u64, bytes.len() as u64, 0, 0) };
 }
 
 pub fn exit(code: i32) -> ! {
+    // SAFETY: the call takes no address and never returns.
     unsafe { syscall(call::EXIT, code as u32 as u64, 0, 0, 0) };
     // The kernel never returns from EXIT.
     loop {}
@@ -100,17 +102,20 @@ pub fn exit(code: i32) -> ! {
 
 /// Microseconds since IronMind started.
 pub fn micros() -> u64 {
+    // SAFETY: the call takes no address.
     unsafe { syscall(call::MICROS, 0, 0, 0, 0).0 }
 }
 
 /// Read a file into `buffer`. Returns how many bytes it has, at most `buffer.len()`.
 pub fn read(path: &str, buffer: &mut [u8]) -> Result<usize, ()> {
+    // SAFETY: the call reads `path` and writes at most `buffer.len()` bytes into `buffer`.
     let (n, _) = unsafe { syscall(call::READ, path.as_ptr() as u64, path.len() as u64, buffer.as_mut_ptr() as u64, buffer.len() as u64) };
     if n == u64::MAX { Err(()) } else { Ok(n as usize) }
 }
 
 /// Create or replace a file.
 pub fn save(path: &str, data: &[u8]) -> Result<(), ()> {
+    // SAFETY: the call reads `path` and `data`.
     let (n, _) = unsafe { syscall(call::SAVE, path.as_ptr() as u64, path.len() as u64, data.as_ptr() as u64, data.len() as u64) };
     if n == u64::MAX { Err(()) } else { Ok(()) }
 }
@@ -120,6 +125,7 @@ pub fn cores() -> usize {
     static CORES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
     let mut n = CORES.load(Ordering::Relaxed);
     if n == 0 {
+        // SAFETY: the call takes no address.
         n = unsafe { syscall(call::CORES, 0, 0, 0, 0).0 as usize };
         CORES.store(n, Ordering::Relaxed);
     }
@@ -135,6 +141,7 @@ static HEAP_SIZE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUs
 
 /// The command line: the program's name, then its arguments.
 pub fn args() -> &'static str {
+    // SAFETY: the call takes no address.
     let (at, len) = unsafe { syscall(call::ARGS, 0, 0, 0, 0) };
     // SAFETY: the kernel wrote it into the program's own memory, which stays.
     core::str::from_utf8(unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) }).unwrap_or("")
@@ -142,6 +149,7 @@ pub fn args() -> &'static str {
 
 /// End the job as done, with `result` as what it gave.
 pub fn finish(result: &str) -> ! {
+    // SAFETY: the call reads `result`.
     unsafe { syscall(call::FINISH, result.as_ptr() as u64, result.len() as u64, 0, 0) };
     // The kernel never returns from FINISH.
     loop {}
@@ -186,6 +194,7 @@ pub mod parallel {
 
     struct Stacks(UnsafeCell<Vec<u8>>);
     // Only the program's own thread uses the list; helpers only run on the stacks.
+    // SAFETY: see above.
     unsafe impl Sync for Stacks {}
     static STACKS: Stacks = Stacks(UnsafeCell::new(Vec::new()));
 
@@ -202,10 +211,13 @@ pub mod parallel {
         let base = (stacks.as_ptr() as u64 + 15) & !15;
         let entry = helper as extern "efiapi" fn(*const Work<'static>) -> ! as usize as u64;
         let at = &shared as *const Work as u64;
+        // SAFETY: `shared` and the stacks stay until WAIT below: this function does not return
+        // before.
         let joined = cores > 1 && parts > 1 && unsafe { syscall(call::SHARE, entry, at, base, STACK as u64).0 == 1 };
         beside();
         shared.take_parts();
         if joined {
+            // SAFETY: the call takes no address, and returns once no helper uses `shared`.
             unsafe { syscall(call::WAIT, 0, 0, 0, 0) };
         }
     }
@@ -236,6 +248,7 @@ macro_rules! main {
     ($main:path) => {
         #[export_name = "efi_main"]
         pub extern "efiapi" fn __ironmind_start(_: usize, _: usize) -> usize {
+            // SAFETY: the first thing the program does, once.
             unsafe { $crate::start_heap() };
             let code: i32 = $main();
             $crate::exit(code)
@@ -249,6 +262,7 @@ macro_rules! main {
 /// Beside it, the address from which on the heap was never used: the kernel
 /// hands it over cleared, so `alloc_zeroed` need not clear that part again.
 struct Alloc(UnsafeCell<Heap>, AtomicUsize);
+// SAFETY: see above. Helpers must not allocate, see `parallel`.
 unsafe impl Sync for Alloc {}
 
 #[global_allocator]
@@ -257,6 +271,7 @@ static HEAP: Alloc = Alloc(UnsafeCell::new(Heap::empty()), AtomicUsize::new(0));
 /// Room for the allocator's note at the start of free memory.
 const NOTE: usize = 16;
 
+// SAFETY: one thread uses the heap, which hands out memory that no one else has.
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let Ok(p) = (*self.0.get()).allocate_first_fit(layout) else { return core::ptr::null_mut() };
@@ -313,6 +328,7 @@ impl Write for Short {
 fn panic(info: &core::panic::PanicInfo) -> ! {
     let mut text = Short { bytes: [0; 160], len: 0 };
     let _ = write!(text, "{}", info.message());
+    // SAFETY: the call reads the text.
     unsafe { syscall(call::FAIL, text.bytes.as_ptr() as u64, text.len as u64, 0, 0) };
     // The kernel never returns from FAIL.
     loop {}

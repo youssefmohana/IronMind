@@ -138,6 +138,7 @@ fn usable() -> bool {
         2 => false,
         _ => {
             // PCLMULQDQ is bit 1 of ECX in leaf 1; SSE2 comes with every x86-64.
+            // SAFETY: every 64-bit processor has `cpuid`.
             let yes = unsafe { core::arch::x86_64::__cpuid(1) }.ecx >> 1 & 1 == 1;
             USABLE.store(if yes { 1 } else { 2 }, Ordering::Relaxed);
             yes

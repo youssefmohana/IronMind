@@ -8,3 +8,4 @@ pub mod parallel;
 pub mod pool;
 pub mod simd;
 pub mod tensor;
+pub mod yielding;

@@ -11,6 +11,9 @@
 //!
 //! Every file and folder has an owner and rights for everyone else (see
 //! `Fs::allowed`). The owner may always read and write, and root may do anything.
+//!
+//! Changes can be held (see `held`): they work on a second file table over the
+//! same blocks, and take effect together, in one commit, or not at all.
 
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
@@ -18,6 +21,9 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::{vec, vec::Vec};
+
+mod held;
+pub use held::{Change, HeldInfo, Refused};
 
 pub const BLOCK: usize = 4096;
 const MAGIC: &[u8; 8] = b"RUSTOSFS";
@@ -40,8 +46,14 @@ pub enum Error {
     BadName,
     NoSpace,
     TooManyFiles,
+    /// See `Fs::spare`.
+    NoMemory,
     TooSmall,
     Denied,
+    /// These held changes were accepted or discarded, or never were.
+    NotHeld,
+    TooManyHeld,
+    TooLarge,
 }
 
 impl Error {
@@ -59,8 +71,12 @@ impl Error {
             Error::BadName => "that is not a valid name",
             Error::NoSpace => "the disk is full",
             Error::TooManyFiles => "too many files for this disk",
+            Error::NoMemory => "too little memory is left for that many files",
             Error::TooSmall => "the disk is too small",
             Error::Denied => "permission denied",
+            Error::NotHeld => "there are no such held changes",
+            Error::TooManyHeld => "too many changes are held, accept or discard some first",
+            Error::TooLarge => "the file is too large for this",
         }
     }
 }
@@ -143,6 +159,23 @@ pub struct Fs<D: Disk> {
     free: Vec<Extent>,
     /// Set when a failed write leaves it unclear what the disk holds.
     read_only: bool,
+    held: Vec<held::Held>,
+    last_held: u32,
+    /// `nodes` is the table of held changes: nothing is committed.
+    holding: bool,
+    /// Bytes of memory that file tables may still take. Whoever has little of it says so
+    /// before each use, and a change that needs more is refused.
+    pub spare: usize,
+}
+
+/// Memory for a file in a table besides its path and extents: its entry, in tree nodes
+/// that are half full, and what the allocator adds.
+const PER_FILE: usize = 192;
+/// Memory per file, in all tables together, that stays free for lists of files.
+const PER_LISTED: usize = 256;
+
+fn weight(nodes: &BTreeMap<String, Node>) -> usize {
+    nodes.iter().map(|(p, n)| PER_FILE + p.len() + n.extents.len() * size_of::<Extent>()).sum()
 }
 
 /// Blocks in each of the two catalog areas.
@@ -166,7 +199,7 @@ impl<D: Disk> Fs<D> {
         if let Err(e) = wiped {
             return Err((disk, e));
         }
-        let mut fs = Fs { disk, blocks, generation: 0, nodes: BTreeMap::new(), free: Vec::new(), read_only: false };
+        let mut fs = Fs { disk, blocks, generation: 0, nodes: BTreeMap::new(), free: Vec::new(), read_only: false, held: Vec::new(), last_held: 0, holding: false, spare: usize::MAX };
         match fs.commit() {
             Ok(()) => Ok(fs),
             Err(e) => Err((fs.disk, e)),
@@ -177,7 +210,7 @@ impl<D: Disk> Fs<D> {
     pub fn mount(mut disk: D) -> core::result::Result<Self, (D, Error)> {
         match Self::load(&mut disk) {
             Ok((blocks, generation, nodes, free)) => {
-                Ok(Fs { disk, blocks, generation, nodes, free, read_only: false })
+                Ok(Fs { disk, blocks, generation, nodes, free, read_only: false, held: Vec::new(), last_held: 0, holding: false, spare: usize::MAX })
             }
             Err(e) => Err((disk, e)),
         }
@@ -225,6 +258,11 @@ impl<D: Disk> Fs<D> {
         self.disk
     }
 
+    /// Goes up with every change that reaches the disk, those to held changes too.
+    pub fn commits(&self) -> u64 {
+        self.generation
+    }
+
     /// (used, total) bytes for file contents.
     pub fn usage(&self) -> (u64, u64) {
         let total = self.blocks - data_start(self.blocks);
@@ -248,13 +286,14 @@ impl<D: Disk> Fs<D> {
             return Err(Error::NotDirectory);
         }
         let prefix = if path.is_empty() { path } else { path + "/" };
-        let mut list: Vec<Entry> = self
-            .nodes
-            .range(prefix.clone()..)
-            .take_while(|(p, _)| p.starts_with(&prefix))
-            .filter(|(p, _)| !p[prefix.len()..].contains('/'))
-            .map(|(p, n)| Entry { name: p[prefix.len()..].to_string(), dir: n.dir, size: n.size, owner: n.owner, mode: n.mode })
-            .collect();
+        let (mut list, mut taken) = (Vec::new(), 0);
+        for (p, n) in self.nodes.range(prefix.clone()..).take_while(|(p, _)| p.starts_with(&prefix)) {
+            let name = &p[prefix.len()..];
+            if !name.contains('/') {
+                self.lists(&mut taken, name.len())?;
+                list.push(Entry { name: name.to_string(), dir: n.dir, size: n.size, owner: n.owner, mode: n.mode });
+            }
+        }
         list.sort_by_key(|e| !e.dir);
         Ok(list)
     }
@@ -339,7 +378,7 @@ impl<D: Disk> Fs<D> {
             return Err(if self.is_dir(&folder)? { Error::Denied } else { Error::NotDirectory });
         }
         let prefix = if folder.is_empty() { folder } else { folder + "/" };
-        let mut out = Vec::new();
+        let (mut out, mut taken) = (Vec::new(), 0);
         // A folder the user may not read, whose contents are skipped.
         let mut closed: Option<String> = None;
         for (p, n) in self.nodes.range(prefix.clone()..).take_while(|(p, _)| p.starts_with(&prefix)) {
@@ -349,6 +388,7 @@ impl<D: Disk> Fs<D> {
             closed = None;
             let name = p.rsplit('/').next().unwrap_or("");
             if wanted(name, n.dir) {
+                self.lists(&mut taken, p.len() + name.len())?;
                 let e = Entry { name: name.to_string(), dir: n.dir, size: n.size, owner: n.owner, mode: n.mode };
                 out.push((alloc::format!("/{p}"), e));
             }
@@ -426,7 +466,8 @@ impl<D: Disk> Fs<D> {
             return Err(Error::IsDirectory);
         }
         self.check_writable()?;
-        let extents = self.allocate(data.len().div_ceil(BLOCK) as u64)?;
+        self.has_room(&path)?;
+        let extents = self.allocate_here(data.len().div_ceil(BLOCK) as u64)?;
         let mut rest = data;
         for e in &extents {
             let (part, after) = rest.split_at(rest.len().min(e.len as usize * BLOCK));
@@ -457,6 +498,7 @@ impl<D: Disk> Fs<D> {
         if self.nodes.contains_key(&path) {
             return Err(Error::Exists);
         }
+        self.has_room(&path)?;
         self.change(|nodes| {
             nodes.insert(path, Node { dir: true, size: 0, crc: 0, extents: Vec::new(), owner, mode });
         })
@@ -465,7 +507,9 @@ impl<D: Disk> Fs<D> {
     /// Delete a file or an empty folder.
     pub fn remove(&mut self, path: &str) -> Result<()> {
         let path = clean(path)?;
-        if self.nodes.get(&path).ok_or(Error::NotFound)?.dir && !self.list(&path)?.is_empty() {
+        let inside = path.clone() + "/";
+        let holds = || self.nodes.range(inside.clone()..).next().is_some_and(|(p, _)| p.starts_with(&inside));
+        if self.nodes.get(&path).ok_or(Error::NotFound)?.dir && holds() {
             return Err(Error::NotEmpty);
         }
         self.change(|nodes| {
@@ -555,9 +599,35 @@ impl<D: Disk> Fs<D> {
         Err(Error::NoSpace)
     }
 
+    /// Is there memory for `more` bytes, with enough left to work with all tables?
+    fn fits(&self, more: usize) -> Result<()> {
+        let files = self.held.iter().map(|h| h.files()).sum::<usize>() + self.nodes.len();
+        if files.saturating_mul(PER_LISTED).saturating_add(more) > self.spare { Err(Error::NoMemory) } else { Ok(()) }
+    }
+
+    /// Count one more line of a list, with `names` bytes of names in it. A list may take a
+    /// quarter of what is left, as whoever asked makes something of it.
+    pub(crate) fn lists(&self, taken: &mut usize, names: usize) -> Result<()> {
+        *taken += PER_LISTED + names;
+        if *taken > self.spare / 4 { Err(Error::NoMemory) } else { Ok(()) }
+    }
+
+    /// Is there memory for a file at `path`? Refuses while deleting still works.
+    fn has_room(&self, path: &str) -> Result<()> {
+        // A held change copies nothing until it is accepted.
+        let copies = if self.holding { 0 } else { 4 * weight(&self.nodes) };
+        self.fits(copies + PER_FILE + path.len())
+    }
+
     /// Apply a change in memory and on disk, or not at all.
     fn change(&mut self, f: impl FnOnce(&mut BTreeMap<String, Node>)) -> Result<()> {
         self.check_writable()?;
+        if self.holding {
+            f(&mut self.nodes);
+            return Ok(());
+        }
+        // This copy, and the catalog as it goes to the disk.
+        self.fits(2 * weight(&self.nodes))?;
         let before = self.nodes.clone();
         f(&mut self.nodes);
         let result = self.commit();
@@ -582,7 +652,7 @@ impl<D: Disk> Fs<D> {
             catalog_len: bytes.len() as u64,
             catalog_crc: crc32(&bytes),
         };
-        let free = free_space(&self.nodes, self.blocks).ok_or(Error::Corrupt)?;
+        let free = self.unused().ok_or(Error::Corrupt)?;
         bytes.resize(bytes.len().next_multiple_of(BLOCK), 0);
         self.disk.write(2 + slot * area, &bytes)?;
         self.disk.flush()?;
@@ -723,7 +793,11 @@ fn parse_catalog(bytes: &[u8], version: u32) -> Option<BTreeMap<String, Node>> {
 
 /// The gaps between used blocks. `None` if files overlap or leave the data area.
 fn free_space(nodes: &BTreeMap<String, Node>, blocks: u64) -> Option<Vec<Extent>> {
-    let mut used: Vec<Extent> = nodes.values().flat_map(|n| n.extents.iter().copied()).collect();
+    free_between(nodes.values().flat_map(|n| n.extents.iter().copied()).collect(), blocks)
+}
+
+/// What lies between `used`, or `None` if two of them overlap.
+fn free_between(mut used: Vec<Extent>, blocks: u64) -> Option<Vec<Extent>> {
     used.sort_by_key(|e| e.start);
     let mut free = Vec::new();
     let mut at = data_start(blocks);

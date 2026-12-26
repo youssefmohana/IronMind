@@ -12,5 +12,6 @@ pub fn show(view: &mut Training, p: &Progress) {
         view.loss_len += 1;
     }
     let len = core::mem::size_of::<Training>() as u64;
+    // SAFETY: the call reads one `Training`.
     unsafe { rt::syscall(rt::call::TRAINING, view as *const Training as u64, len, 0, 0) };
 }

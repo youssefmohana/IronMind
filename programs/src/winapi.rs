@@ -32,6 +32,10 @@ extern "system" {
     fn SetFilePointer(h: Handle, distance: i32, high: *mut i32, method: u32) -> u32;
     fn QueryPerformanceCounter(count: *mut i64) -> i32;
     fn GetLastError() -> u32;
+    fn GetCommandLineA() -> *const u8;
+    fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, len: i32, to: *mut u16, room: i32) -> i32;
+    fn WriteConsoleW(h: Handle, text: *const u16, len: u32, written: *mut u32, reserved: *mut c_void) -> i32;
+    fn SetFilePointerEx(h: Handle, distance: i64, new: *mut i64, method: u32) -> i32;
 }
 
 // The TLS directory, as MSVC's start-up code defines it: the linker finds
@@ -45,10 +49,12 @@ struct TlsDirectory {
     zeros: u32,
     flags: u32,
 }
+// SAFETY: only the loader reads it.
 unsafe impl Sync for TlsDirectory {}
 type Callback = unsafe extern "system" fn(*mut c_void, u32, *mut c_void);
 #[repr(transparent)]
 struct List([Option<Callback>; 2]);
+// SAFETY: only the loader reads it.
 unsafe impl Sync for List {}
 
 #[link_section = ".tls"]
@@ -62,6 +68,7 @@ static CALLBACKS: List = List([Some(attach), None]);
 #[used]
 static _tls_used: TlsDirectory = TlsDirectory {
     start: TEMPLATE.as_ptr(),
+    // SAFETY: one past its 8 bytes.
     end: unsafe { TEMPLATE.as_ptr().add(8) },
     index: addr_of!(_tls_index),
     callbacks: CALLBACKS.0.as_ptr(),
@@ -75,6 +82,7 @@ unsafe extern "system" fn attach(_: *mut c_void, reason: u32, _: *mut c_void) {
 
 fn say(text: &str) {
     let mut n = 0;
+    // SAFETY: the call reads `text` and writes `n`.
     unsafe { WriteFile(GetStdHandle(-11i32 as u32), text.as_ptr(), text.len() as u32, &mut n, null_mut()) };
 }
 
@@ -83,19 +91,132 @@ fn check(ok: bool, what: &str) {
         say("failed: ");
         say(what);
         say("\n");
+        // SAFETY: never returns.
         unsafe { ExitProcess(1) };
     }
 }
 
 fn gs(offset: usize) -> usize {
     let v;
+    // SAFETY: only reads the thread block, which every Windows program has there.
     unsafe { asm!("mov {}, gs:[{}]", out(reg) v, in(reg) offset, options(nostack, readonly)) };
     v
 }
 
+/// Attacks on what the kernel does for Windows programs, `app winapi.exe <name>`:
+/// calls that a real Windows allows, but in amounts or places that no program needs.
+unsafe fn attack(name: &[u8]) {
+    let heap = GetProcessHeap();
+    match name {
+        // Each block costs the kernel a note.
+        b"many-blocks" => {
+            let (mut n, mut last) = (0u32, null_mut::<u8>());
+            loop {
+                let p = HeapAlloc(heap, 0, 1);
+                if p.is_null() {
+                    break;
+                }
+                *(p as *mut *mut u8) = last;
+                (last, n) = (p, n + 1);
+            }
+            // Holes between them cost notes too.
+            while !last.is_null() {
+                let next = *(last as *mut *mut u8);
+                HeapFree(heap, 0, last);
+                last = if next.is_null() { next } else { *(next as *mut *mut u8) };
+            }
+            check(n > 1000, "a thousand blocks");
+            say("refused: more blocks\n");
+        }
+        // Text that goes on for megabytes, by length and up to a zero that never comes.
+        b"long-text" | b"endless-text" => {
+            const SIZE: usize = 6 << 20;
+            let text = VirtualAlloc(null_mut(), SIZE, 0x3000, 4);
+            check(!text.is_null(), "VirtualAlloc");
+            core::slice::from_raw_parts_mut(text, SIZE).fill(b'A');
+            MultiByteToWideChar(65001, 0, text, if name == b"long-text" { SIZE as i32 } else { -1 }, null_mut(), 0);
+            say("refused: the text\n");
+        }
+        // One call that prints for a long time, to be stopped in the middle.
+        b"flood" => {
+            const SIZE: usize = 12 << 20;
+            let text = VirtualAlloc(null_mut(), SIZE, 0x3000, 4);
+            check(!text.is_null(), "VirtualAlloc");
+            core::slice::from_raw_parts_mut(text as *mut u16, SIZE / 2).fill(0x0645);
+            let mut n = 0;
+            WriteConsoleW(-1, text as *const u16, SIZE as u32 / 2, &mut n, null_mut());
+            say("REACHED: the end of the flood\n");
+        }
+        // Every function with made up arguments. Most are plausible, as a wild one ends
+        // the program at once and the rest would never run.
+        [b'w', b'i', b'l', b'd', b' ', seed @ ..] => {
+            let mut x = seed.iter().fold(7u64, |s, b| s * 31 + *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x >> 8
+            };
+            let own = VirtualAlloc(null_mut(), 1 << 20, 0x3000, 4) as u64;
+            check(own != 0, "VirtualAlloc");
+            let mut given = [own; 16];
+            const LAST: u64 = 92;
+            // These only end the program, or sleep.
+            const NOT: [u64; 5] = [2, 29, 52, 55, 61];
+            for i in 0..4000 {
+                let mut pick = || match next() % 32 {
+                    0..=15 => own + next() % (1 << 20),
+                    16..=19 => next() % 300,
+                    20 | 21 => next() % (2 << 20),
+                    22 | 23 => 0x100 + 4 * (next() % 9), // a file
+                    24..=28 => given[next() as usize % 16],
+                    29 | 30 => u64::MAX - next() % 3,
+                    _ => 0,
+                };
+                let (a, b, c, d) = (pick(), pick(), pick(), pick());
+                // The fifth and sixth argument.
+                let more = [0, 0, 0, 0, 0, pick(), pick(), 0];
+                let n = next() % (LAST + 1);
+                if NOT.contains(&n) {
+                    continue;
+                }
+                let result: u64;
+                asm!("xchg rsp, {s}", "int 36", "xchg rsp, {s}", s = inout(reg) more.as_ptr() => _,
+                    inlateout("rax") n => result, inlateout("rcx") a => _, inlateout("rdx") b => _, inlateout("r8") c => _, inlateout("r9") d => _,
+                    lateout("r10") _, lateout("r11") _);
+                given[i % 16] = result;
+            }
+            say("4000 calls\n");
+        }
+        // The kernel keeps a word below the stack pointer. This one leaves it address 0.
+        b"no-stack" => {
+            let f = CreateFileA(b"C:\\attack.txt\0".as_ptr(), 0x4000_0000, 0, null_mut(), 2, 0x80, 0);
+            check(f != -1, "CreateFileA");
+            asm!("mov rsp, 64", "jmp {f}", f = in(reg) SetFilePointerEx, in("rcx") f, in("rdx") 0, in("r8") 0, in("r9") 0, options(noreturn));
+        }
+        // A file larger than the kernel's own memory.
+        [b'/', ..] => {
+            let f = CreateFileA(name.as_ptr(), 0x8000_0000, 1, null_mut(), 3, 0x80, 0);
+            if f == -1 {
+                return say("refused: the file\n");
+            }
+            let (mut n, mut at) = (0, [0u8; 4]);
+            check(ReadFile(f, at.as_mut_ptr(), 4, &mut n, null_mut()) == 1 && at == *b"GGUF", "ReadFile");
+            say("read the file\n");
+        }
+        _ => check(false, "no such attack"),
+    }
+    ExitProcess(0)
+}
+
 #[export_name = "efi_main"]
 pub extern "efiapi" fn main(_: usize, _: usize) -> usize {
+    // SAFETY: calls as Windows documents them, on this program's own memory.
     unsafe {
+        let line = core::ffi::CStr::from_ptr(GetCommandLineA() as *const _).to_bytes();
+        if let Some(space) = line.iter().position(|&b| b == b' ') {
+            attack(&line[space + 1..]);
+        }
         // Thread-local storage: the callback ran, the index is set, the block has the template.
         check(*addr_of!(ATTACHED) == 1, "TLS callback");
         check(*addr_of!(_tls_index) == 0, "TLS index");
@@ -145,5 +266,6 @@ pub extern "efiapi" fn main(_: usize, _: usize) -> usize {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     say("panic\n");
+    // SAFETY: never returns.
     unsafe { ExitProcess(101) }
 }
