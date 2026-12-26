@@ -10,13 +10,13 @@
 <rect x="48" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
 <rect x="48" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
 <text x="62" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Desktop</text>
-<text x="62" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">11 apps</text>
+<text x="62" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">16 apps</text>
 <rect x="227" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
 <rect x="227" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
 <rect x="227" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
 <rect x="227" y="142" width="4" height="42" rx="2" fill="#4fd1c5"/>
 <text x="241" y="160" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">Shell</text>
-<text x="241" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">130 commands</text>
+<text x="241" y="177" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">140 commands</text>
 <rect x="406" y="134" width="167" height="58" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
 <rect x="406" y="134" width="167" height="58" rx="10" fill="#171e2e"/>
 <rect x="406" y="134" width="167" height="58" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
@@ -38,46 +38,56 @@
 <path d="M490,210 L490,228" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <rect x="32" y="230" width="916" height="112" rx="12" fill="#171e2e" stroke="#a78bfa" stroke-opacity="0.55"/>
 <text x="48" y="254" font-size="12" fill="#a78bfa" font-weight="600" text-anchor="start">CRATES WITHOUT HARDWARE ACCESS</text>
-<rect x="48" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="48" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="48" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="48" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
 <rect x="48" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
 <text x="62" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ui</text>
 <text x="62" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">drawing</text>
-<rect x="160" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="160" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="160" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="174" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">sh</text>
-<text x="174" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">shell</text>
-<rect x="272" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="272" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="272" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="286" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">llm</text>
-<text x="286" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">transformer</text>
-<rect x="384" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="384" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="384" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="398" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ai</text>
-<text x="398" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">admission</text>
-<rect x="496" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="496" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="138" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="138" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="138" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="152" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">sh</text>
+<text x="152" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">shell</text>
+<rect x="227" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="227" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="227" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="241" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">llm</text>
+<text x="241" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">transformer</text>
+<rect x="317" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="317" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="317" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="331" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ai</text>
+<text x="331" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">admission</text>
+<rect x="406" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="406" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="406" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="420" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">fs</text>
+<text x="420" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">crash-safe</text>
+<rect x="496" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="496" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
 <rect x="496" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="510" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">fs</text>
-<text x="510" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">crash-safe</text>
-<rect x="608" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="608" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="608" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="622" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">team</text>
-<text x="622" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">agents</text>
-<rect x="720" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="720" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="720" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="734" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">pe</text>
-<text x="734" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">Windows</text>
-<rect x="832" y="268" width="100" height="58" rx="10" fill="#171e2e"/>
-<rect x="832" y="268" width="100" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
-<rect x="832" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
-<text x="846" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">wasm</text>
-<text x="846" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">sandbox</text>
+<text x="510" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">team</text>
+<text x="510" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">agents</text>
+<rect x="586" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="586" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="586" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="600" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">pe</text>
+<text x="600" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">Windows</text>
+<rect x="675" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="675" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="675" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="689" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">wasm</text>
+<text x="689" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">sandbox</text>
+<rect x="765" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="765" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="765" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="779" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">seal</text>
+<text x="779" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">crypto</text>
+<rect x="854" y="268" width="78" height="58" rx="10" fill="#171e2e"/>
+<rect x="854" y="268" width="78" height="58" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
+<rect x="854" y="276" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="868" y="294" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">pack</text>
+<text x="868" y="311" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">packages</text>
 <path d="M490,344 L490,362" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <rect x="32" y="364" width="916" height="112" rx="12" fill="#171e2e" stroke="#63b3ed" stroke-opacity="0.55"/>
 <text x="48" y="388" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">KERNEL · RUST · NO_STD</text>
@@ -142,7 +152,7 @@
 <rect x="795" y="536" width="137" height="58" rx="10" fill="#f6ad55" fill-opacity="0.12" stroke="#f6ad55" stroke-opacity="0.8"/>
 <rect x="795" y="544" width="4" height="42" rx="2" fill="#f6ad55"/>
 <text x="809" y="562" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">APIC timer</text>
-<text x="809" y="579" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">100 Hz</text>
+<text x="809" y="579" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">100 to 1000 Hz</text>
 <path d="M490,612 L490,630" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <rect x="32" y="632" width="916" height="52" rx="12" fill="#1b2233" stroke="#263049"/>
 <text x="490" y="664" font-size="14" fill="#e8ecf4" font-weight="600" text-anchor="middle">x86-64 PC or virtual machine · UEFI</text>

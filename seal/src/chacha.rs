@@ -1,5 +1,6 @@
 //! ChaCha20 (RFC 8439), the stream cipher of TLS 1.3 and WireGuard: only
-//! additions, rotations and exclusive ors, so it needs no hardware floats.
+//! additions, rotations and exclusive ors, so it needs no hardware floats. Eight blocks
+//! at once with AVX2 once `ai::simd::detect` has found it.
 
 use core::arch::global_asm;
 

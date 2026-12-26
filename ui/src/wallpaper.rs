@@ -3,9 +3,9 @@
 //! through.
 //!
 //! It is drawn once at start, and only inside each sphere's square, so it is
-//! quick. After that the desktop only copies the picture.
+//! quick. After that the desktop keeps it at a sixteenth of its size.
 
-use crate::canvas::{mix, Canvas, Color};
+use crate::canvas::{mix, Canvas, Color, Rect};
 use alloc::{vec, vec::Vec};
 
 type Rgb = [i64; 3];
@@ -123,18 +123,184 @@ fn shade(c: &mut Canvas, cx: i32, cy: i32, radius: i32, strength: i64, outside: 
     }
 }
 
-/// A blurred and darkened copy, for the glass of windows and panels.
-pub fn frosted(px: &[Color], w: i32, h: i32) -> Vec<Color> {
-    let (w, h) = (w as usize, h as usize);
-    let mut channels: [Vec<u32>; 3] = core::array::from_fn(|i| px.iter().map(|p| p >> (16 - 8 * i) & 255).collect());
-    let radius = 18;
-    for ch in &mut channels {
-        for _ in 0..2 {
-            blur(ch, w, h, 1, w, radius);
-            blur(ch, h, w, w, 1, radius);
+/// Pixels of the screen to one of a small picture, across and down.
+const SCALE: usize = 4;
+/// From one pixel to the next between two samples, in 256ths.
+const STEP: u32 = 256 / SCALE as u32;
+/// Side of the squares that are kept whole.
+const TILE: usize = 32;
+/// Most that a color may be off, of 255, before its square is kept whole.
+const CLOSE: u32 = 3;
+
+/// A picture as large as the screen, kept small. Soft parts are stretched from a
+/// copy with a quarter of the width and height; squares with sharp edges are kept.
+pub struct Backdrop {
+    w: usize,
+    small: Vec<Color>,
+    sw: usize,
+    sh: usize,
+    /// Which square of `whole` each square of the screen has, or `SOFT`.
+    tiles: Vec<u32>,
+    whole: Vec<Color>,
+}
+
+const SOFT: u32 = u32::MAX;
+
+/// Red, green and blue apart from each other, with room to calculate.
+fn spread(c: Color) -> u64 {
+    (c as u64 & 0xFF0000) << 16 | (c as u64 & 0xFF00) << 8 | c as u64 & 0xFF
+}
+
+/// Back from 256ths.
+fn join(v: u64) -> Color {
+    (v >> 24 & 0xFF0000 | v >> 16 & 0xFF00 | v >> 8 & 0xFF) as Color
+}
+
+/// The sample before pixel `x`, counted from one, and how far on `x` is, in 256ths.
+fn sample(x: usize) -> (usize, u32) {
+    ((2 * x + 5) / 8, ((2 * x + 5) % 8) as u32 * 32)
+}
+
+impl Backdrop {
+    pub fn new(px: &[Color], w: usize, h: usize) -> Self {
+        let mut b = Self::shrunk(px, w, h);
+        let across = w.div_ceil(TILE);
+        b.tiles = vec![SOFT; across * h.div_ceil(TILE)];
+        let mut lines = vec![0; w * TILE];
+        for top in (0..h).step_by(TILE) {
+            let rows = TILE.min(h - top);
+            for (k, line) in lines.chunks_exact_mut(w).enumerate().take(rows) {
+                b.line(top + k, 0, line);
+            }
+            for left in (0..w).step_by(TILE) {
+                let cols = TILE.min(w - left);
+                let off = |a: Color, b: Color| (0..3).map(|i| (a >> (8 * i) & 255).abs_diff(b >> (8 * i) & 255)).max().unwrap_or(0);
+                let real = |k: usize| &px[(top + k) * w + left..][..cols];
+                if (0..rows).any(|k| real(k).iter().zip(&lines[k * w + left..]).any(|(a, b)| off(*a, *b) > CLOSE)) {
+                    b.tiles[top / TILE * across + left / TILE] = (b.whole.len() / (TILE * TILE)) as u32;
+                    let at = b.whole.len();
+                    b.whole.resize(at + TILE * TILE, 0);
+                    for k in 0..rows {
+                        b.whole[at + k * TILE..][..cols].copy_from_slice(real(k));
+                    }
+                }
+            }
+        }
+        b.whole.shrink_to_fit();
+        b
+    }
+
+    /// Only the soft copy: each pixel the average of `SCALE` by `SCALE`.
+    fn shrunk(px: &[Color], w: usize, h: usize) -> Self {
+        let (sw, sh) = (w.div_ceil(SCALE), h.div_ceil(SCALE));
+        let mut small = Vec::with_capacity(sw * sh);
+        for y in 0..sh {
+            for x in 0..sw {
+                let mut sum = 0;
+                for dy in 0..SCALE {
+                    let row = (y * SCALE + dy).min(h - 1) * w;
+                    for dx in 0..SCALE {
+                        sum += spread(px[row + (x * SCALE + dx).min(w - 1)]);
+                    }
+                }
+                small.push(join(sum * (256 / (SCALE * SCALE)) as u64));
+            }
+        }
+        Backdrop { w, small, sw, sh, tiles: Vec::new(), whole: Vec::new() }
+    }
+
+    /// A blurred and darkened copy, for the glass of windows and panels.
+    pub fn frosted(px: &[Color], w: usize, h: usize) -> Self {
+        let mut b = Self::shrunk(px, w, h);
+        let mut channels: [Vec<u32>; 3] = core::array::from_fn(|i| b.small.iter().map(|p| p >> (16 - 8 * i) & 255).collect());
+        let radius = 18 / SCALE;
+        for ch in &mut channels {
+            for _ in 0..2 {
+                blur(ch, b.sw, b.sh, 1, b.sw, radius);
+                blur(ch, b.sh, b.sw, b.sw, 1, radius);
+            }
+        }
+        b.small = (0..b.small.len()).map(|i| mix(channels[0][i] << 16 | channels[1][i] << 8 | channels[2][i], 0x07080F, 60)).collect();
+        b
+    }
+
+    /// The samples needed for `len` pixels of line `y` from `x` on, each through `change`.
+    pub fn samples(&self, y: usize, x: usize, len: usize, into: &mut Vec<Color>, change: impl Fn(Color) -> Color) {
+        let (k, part) = sample(y);
+        let row = |k: usize| &self.small[k.clamp(1, self.sh) * self.sw - self.sw..][..self.sw];
+        let (above, below) = (row(k), row(k + 1));
+        let at = |i: usize| change(mix(above[i], below[i], part));
+        // The outer ones count twice, since the screen reaches half a sample further.
+        let (first, last) = (sample(x).0, sample(x + len.max(1) - 1).0 + 1);
+        into.clear();
+        into.extend((first == 0).then(|| at(0)));
+        let inside = first.max(1) - 1..last.min(self.sw);
+        into.extend(above[inside.clone()].iter().zip(&below[inside]).map(|(&a, &b)| change(mix(a, b, part))));
+        into.extend((last > self.sw).then(|| at(self.sw - 1)));
+    }
+
+    /// Stretch these samples over the pixels from `x` on.
+    pub fn stretch(samples: &[Color], x: usize, out: &mut [Color]) {
+        let one = |s: &[Color], part: u32| mix(s[0], s[1], part);
+        let part = sample(x).1;
+        // Up to where a pair of samples starts.
+        let ahead = if part == STEP / 2 { 0 } else { (256 - part).div_ceil(STEP) as usize };
+        let (start, rest) = out.split_at_mut(ahead.min(out.len()));
+        for (i, p) in start.iter_mut().enumerate() {
+            *p = one(samples, part + i as u32 * STEP);
+        }
+        let mut pairs = samples[(ahead > 0) as usize..].windows(2);
+        let mut fours = rest.chunks_exact_mut(SCALE);
+        for (four, s) in fours.by_ref().zip(pairs.by_ref()) {
+            // Two pixels at a time, each in one half: red and blue together, green apart.
+            let (rb, g) = (|c: Color| (c & 0xFF00FF) as u64, |c: Color| (c & 0x00FF00) as u64);
+            let (rb, g) = ((rb(s[0]), rb(s[1])), (g(s[0]), g(s[1])));
+            let both = |(a, b): (u64, u64), p: u64| (a * (256 - p) + b * p) | (a * (256 - p - STEP as u64) + b * (p + STEP as u64)) << 32;
+            let pair = |p: u64| both(rb, p) >> 8 & 0x00FF_00FF_00FF_00FF | both(g, p) >> 8 & 0x0000_FF00_0000_FF00;
+            let (x, y) = (pair(STEP as u64 / 2), pair(STEP as u64 * 5 / 2));
+            four.copy_from_slice(&[x as u32, (x >> 32) as u32, y as u32, (y >> 32) as u32]);
+        }
+        let last = fours.into_remainder();
+        if let (false, Some(s)) = (last.is_empty(), pairs.next()) {
+            for (i, p) in last.iter_mut().enumerate() {
+                *p = one(s, STEP / 2 + i as u32 * STEP);
+            }
         }
     }
-    (0..w * h).map(|i| mix(channels[0][i] << 16 | channels[1][i] << 8 | channels[2][i], 0x07080F, 60)).collect()
+
+    /// Line `y` of the picture, from pixel `x` on.
+    pub fn line(&self, y: usize, x: usize, out: &mut [Color]) {
+        let mut samples = Vec::new();
+        let (row, end) = (y / TILE * self.w.div_ceil(TILE), x + out.len());
+        let tile = |t: usize| self.tiles.get(row + t).copied().unwrap_or(SOFT);
+        let mut from = x;
+        while from < end {
+            let t = from / TILE;
+            let n = tile(t);
+            let mut to = end.min((t + 1) * TILE);
+            if n == SOFT {
+                while to < end && tile(to / TILE) == SOFT {
+                    to = end.min(to + TILE);
+                }
+                self.samples(y, from, to - from, &mut samples, |c| c);
+                Self::stretch(&samples, from, &mut out[from - x..to - x]);
+            } else {
+                let square = &self.whole[n as usize * TILE * TILE + y % TILE * TILE..][..TILE];
+                out[from - x..to - x].copy_from_slice(&square[from - t * TILE..to - t * TILE]);
+            }
+            from = to;
+        }
+    }
+
+    pub fn copy(&self, c: &mut Canvas, area: Rect) {
+        for y in area.y..area.bottom() {
+            self.line(y as usize, area.x as usize, &mut c.row_mut(y)[area.x as usize..area.right() as usize]);
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        4 * (self.small.len() + self.whole.len() + self.tiles.len())
+    }
 }
 
 /// Box blur along lines of `len` values `step` apart; `count` lines `next` apart.
@@ -152,6 +318,37 @@ fn blur(v: &mut [u32], len: usize, count: usize, step: usize, next: usize, radiu
             v[at(i)] = sum / size;
             sum += get(i as isize + radius as isize + 1);
             sum -= get(i as isize - radius as isize);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_copy_looks_the_same() {
+        for (w, h) in [(1920, 1080), (1283, 801), (640, 480)] {
+            let px = draw(w, h, Some((w * 3 / 4, h / 2)));
+            let (w, h) = (w as usize, h as usize);
+            let b = Backdrop::new(&px, w, h);
+            assert!(b.bytes() < px.len() * 3 / 2, "{} of {} bytes at {w}x{h}", b.bytes(), 4 * px.len());
+            let mut line = vec![0; w];
+            for y in 0..h {
+                b.line(y, 0, &mut line);
+                for (x, (a, b)) in line.iter().zip(&px[y * w..]).enumerate() {
+                    for i in 0..3 {
+                        assert!((a >> (8 * i) & 255).abs_diff(b >> (8 * i) & 255) <= CLOSE, "at {x}, {y}: {a:06x} {b:06x}");
+                    }
+                }
+                // Any part of it is the same as the whole.
+                let (from, to) = (y * 7 % w, w - y % 50);
+                if from < to {
+                    let mut part = vec![0; to - from];
+                    b.line(y, from, &mut part);
+                    assert_eq!(part, line[from..to]);
+                }
+            }
         }
     }
 }

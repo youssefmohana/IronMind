@@ -74,6 +74,7 @@ impl Queue {
         }
         let n = size as usize;
         let ring_size = Self::used_at(n) + (6 + 8 * n).next_multiple_of(4096);
+        // SAFETY: the size is not zero.
         let ring = unsafe { alloc_zeroed(Layout::from_size_align(ring_size, 4096).ok()?) };
         let buffers = unsafe { alloc_zeroed(Layout::from_size_align(n * BUFFER, 4096).ok()?) };
         if ring.is_null() || buffers.is_null() {
@@ -83,6 +84,7 @@ impl Queue {
         let flags = if index == RECEIVE { 2 } else { 0 }; // the device writes into receive buffers
         for i in 0..n {
             let d = Descriptor { addr: q.buffer(i) as u64, len: BUFFER as u32, flags, next: 0 };
+            // SAFETY: `ring` begins with `n` descriptors.
             unsafe { write_volatile((ring as *mut Descriptor).add(i), d) };
         }
         // Memory is mapped one to one, so the address the device needs is the pointer.
@@ -93,16 +95,21 @@ impl Queue {
         (16 * n + 6 + 2 * n).next_multiple_of(4096)
     }
     fn buffer(&self, i: usize) -> *mut u8 {
+        // SAFETY: `i` is below `size`, and there are that many buffers.
         unsafe { self.buffers.add(i * BUFFER) }
     }
     fn avail(&self) -> *mut u16 {
+        // SAFETY: follows the descriptors, inside the ring: see `used_at`.
         unsafe { self.ring.add(16 * self.size as usize) as *mut u16 }
     }
     fn used(&self) -> *mut u16 {
+        // SAFETY: inside the ring, which `new` made this long.
         unsafe { self.ring.add(Self::used_at(self.size as usize)) as *mut u16 }
     }
     /// Hand descriptor `i` to the device, `len` bytes long.
     fn offer(&mut self, i: u16, len: u32) {
+        // SAFETY: `i` is below `size`, and the list in `avail` has `size` places after two words.
+        // The device reads the entry only once its count goes up.
         unsafe {
             let d = (self.ring as *mut Descriptor).add(i as usize);
             write_volatile(&raw mut (*d).len, len);
@@ -117,13 +124,16 @@ impl Queue {
     /// The next (descriptor, length) the device has finished with.
     fn take(&mut self) -> Option<(u16, usize)> {
         fence(Ordering::SeqCst);
+        // SAFETY: the count is the second word of `used`.
         if unsafe { read_volatile(self.used().add(1)) } == self.used_seen {
             return None;
         }
+        // SAFETY: `used` has `size` pairs after two words.
         let entry = unsafe { (self.used().add(2) as *mut u32).add(2 * (self.used_seen % self.size) as usize) };
         let (id, len) = unsafe { (read_volatile(entry), read_volatile(entry.add(1))) };
         self.used_seen = self.used_seen.wrapping_add(1);
-        Some((id as u16, len as usize))
+        // Whatever the card says, it is one of the buffers.
+        Some((id as u16 % self.size, len as usize))
     }
     /// Count the sent packets the device is done with.
     fn reclaim(&mut self) {
@@ -142,6 +152,7 @@ pub struct Card {
 }
 
 // The card's memory belongs to it alone, behind the network's lock.
+// SAFETY: see above.
 unsafe impl Send for Card {}
 
 impl Card {
@@ -176,6 +187,8 @@ impl RxToken for Received<'_> {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
         let Received(q, id, len) = self;
         let len = len.clamp(HEADER, BUFFER) - HEADER;
+        // SAFETY: `take` bounds `id`, and the length is bounded here. The device has given the
+        // buffer back and gets it again only after `f`.
         let r = f(unsafe { core::slice::from_raw_parts(q.buffer(id as usize).add(HEADER), len) });
         q.offer(id, BUFFER as u32);
         r
@@ -190,7 +203,10 @@ impl TxToken for Sending<'_> {
         // the ones in flight. `transmit` made sure there is one.
         let id = q.used_seen.wrapping_add(q.in_flight) % q.size;
         let buffer = q.buffer(id as usize);
+        // SAFETY: `id` is below `size`, and a buffer has more than HEADER bytes.
         unsafe { core::ptr::write_bytes(buffer, 0, HEADER) };
+        // SAFETY: smoltcp asks for at most the largest packet that `capabilities` allowed, which
+        // fits. The device does not have this buffer: `transmit` saw a free one.
         let r = f(unsafe { core::slice::from_raw_parts_mut(buffer.add(HEADER), len) });
         q.in_flight += 1;
         q.offer(id, (HEADER + len) as u32);
@@ -341,7 +357,7 @@ impl Net {
 /// Poll the network until `done` gives an answer. While packets come, poll
 /// again at once; when none came, sleep a tick so that other tasks run. Fails
 /// after `WAIT_US` without a packet.
-fn wait<R>(mut done: impl FnMut(&mut Net) -> Option<Result<R, &'static str>>) -> Result<R, &'static str> {
+pub(crate) fn wait<R>(mut done: impl FnMut(&mut Net) -> Option<Result<R, &'static str>>) -> Result<R, &'static str> {
     let mut since = cpu::tsc();
     let mut seen = 0;
     loop {
@@ -360,11 +376,11 @@ fn wait<R>(mut done: impl FnMut(&mut Net) -> Option<Result<R, &'static str>>) ->
         if cpu::micros_since(since) > WAIT_US {
             return Err("the network did not answer in time");
         }
-        sched::sleep(1);
+        sched::nap();
     }
 }
 
-fn configured(n: &mut Net) -> Option<Result<(), &'static str>> {
+pub(crate) fn configured(n: &mut Net) -> Option<Result<(), &'static str>> {
     n.iface.ipv4_addr().map(|_| Ok(()))
 }
 
@@ -389,7 +405,7 @@ pub fn status(out: &mut String) -> Result<(), &'static str> {
 }
 
 /// "http://host[:port]/path" as (host, port, path).
-fn parse_url(url: &str) -> Result<(&str, u16, &str), &'static str> {
+pub(crate) fn parse_url(url: &str) -> Result<(&str, u16, &str), &'static str> {
     if url.starts_with("https://") {
         return Err("https is not supported yet, use http://");
     }
@@ -405,7 +421,7 @@ fn parse_url(url: &str) -> Result<(&str, u16, &str), &'static str> {
     Ok((host, port, path))
 }
 
-fn resolve(host: &str) -> Result<Ipv4Address, &'static str> {
+pub(crate) fn resolve(host: &str) -> Result<Ipv4Address, &'static str> {
     if let Ok(ip) = host.parse::<Ipv4Address>() {
         return Ok(ip);
     }

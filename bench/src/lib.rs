@@ -6,9 +6,8 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
-mod chacha;
 
-pub use chacha::chacha20;
+pub use seal::chacha20;
 
 use ai::parallel::for_pieces;
 use ai::tensor::{Matrix, Rng};

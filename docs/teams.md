@@ -40,9 +40,9 @@ Until it has a key, a machine sends no greetings and accepts no requests.
 
 | | Desktop | Node |
 |---|---|---|
-| The whole system, one file | 4.1 MB | 2.8 MB |
+| The whole system, one file | 5.4 MB | 3.8 MB |
 | Boots in QEMU with | 512 MB (256 MB is too little) | 96 MB, without a disk (80 MB is too little) |
-| Kernel memory in use after boot | 21 MB, with the screen buffers at 1280 by 800 | 3.6 MB |
+| Kernel memory in use after boot | 15 MB, with the screen buffers at 1280 by 800 | 3.6 MB |
 
 ## How it works
 
@@ -57,8 +57,8 @@ sequenceDiagram
     end
     Note over A: tell iron-4d02 uname -a
     A->>B: connect (TCP)
-    B->>A: a random number
-    A->>B: its own random number, then the command, encrypted
+    B->>A: a public key made for this connection
+    A->>B: its own, then the command, encrypted
     B->>B: a shell of its own runs it, as guest
     B->>A: output as it comes, encrypted
     B->>A: end
@@ -71,11 +71,11 @@ sequenceDiagram
 
 ## Safety
 
-- Every greeting is signed with the team's key. Commands and output are encrypted and signed, with new keys for each connection, so a recorded request cannot be sent again.
+- Every greeting is signed with the team's key. Commands and output are sealed with ChaCha20-Poly1305. Each connection agrees on a key of its own (X25519) and forgets it afterwards, so a recorded request cannot be sent again, and whoever learns the team's key later cannot read recorded traffic.
 - Commands from others run as `guest`. `reboot`, `shutdown`, `format`, `su`, `dmesg`, and the commands for users and the team itself are refused.
 - Each request gets a clean shell, without the folder and variables of the caller before it. Files that a command wrote stay on the machine.
 - **Whoever has the key can run commands on every machine of the team, as guest.** Treat it as a password.
-- The cryptography is HMAC-SHA256, written for IronMind and tested, but **not audited**. If the key leaks, recorded traffic can be read. Use teams on networks you trust, not on the open internet.
+- The cryptography (HMAC-SHA256, X25519, ChaCha20-Poly1305) is written for IronMind, tested with the vectors of the standards and against OpenSSL, and **not audited**. Use teams on networks you trust, not on the open internet.
 
 ## Limits
 

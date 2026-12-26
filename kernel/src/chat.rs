@@ -4,18 +4,19 @@
 
 use crate::cpu::{self, Global};
 use crate::sched::{self, Text};
-use crate::{jobs, log, storage};
+use crate::{agents, jobs, log, storage};
 use ai::admit::Priority;
 use alloc::string::String;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use ui::{Chat, ChatState};
 
 /// Longest conversation, in tokens.
 const CONTEXT: usize = 2048;
 pub const FOLDER: &str = "/models";
-const QUESTION: usize = 1000;
-/// Most agents answered at once by `agents`.
-pub const AGENTS: usize = 8;
+const QUESTION: usize = 3000;
+/// Conversations of full length that a model gets memory for. Agents share it.
+const TALKS: usize = 8;
 
 struct Shared {
     /// What the desktop shows.
@@ -33,10 +34,30 @@ struct Shared {
     /// Tokens of the last answer, tokens per second times 10, and milliseconds
     /// until its first token.
     last: (u64, u64, u64),
-    /// Agents asked for by `agents`, 0 for none.
-    agents: usize,
-    /// How the last `agents` went, once it is over.
+    /// How the last agents went, once all are done.
     agents_done: Option<Text>,
+}
+
+/// Counts what was added to the conversation, and changes of its state.
+static NEWS: AtomicU64 = AtomicU64::new(0);
+/// The session that waits for the answer, or none.
+static LISTENER: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub fn news() -> u64 {
+    NEWS.load(Ordering::Relaxed)
+}
+
+/// Wake session `n` when there is more of the answer.
+pub fn listen(n: Option<usize>) {
+    LISTENER.store(n.unwrap_or(usize::MAX), Ordering::Relaxed);
+}
+
+fn tell_news() {
+    NEWS.fetch_add(1, Ordering::Relaxed);
+    match LISTENER.load(Ordering::Relaxed) {
+        usize::MAX => {}
+        n => sched::nudge_session(n),
+    }
 }
 
 /// Held while a model is started.
@@ -51,9 +72,16 @@ static CHAT: Global<Shared> = Global::new(Shared {
     stop: false,
     forget: false,
     last: (0, 0, 0),
-    agents: 0,
     agents_done: None,
 });
+
+/// Bytes for a model and its program.
+pub fn needs(path: &str) -> Result<usize, &'static str> {
+    // Room for every agent's conversation: memory grows with the context alone.
+    let mem = llm::memory_needed(&mut storage::File::open(path)?, CONTEXT * TALKS)?;
+    // The program that holds it: its code, stacks and the margin its heap leaves.
+    Ok(mem + mem / 15 + (8 << 20))
+}
 
 /// Load a model. Returns the job's number and its memory budget.
 /// `seed` makes answers repeatable, as for comparing systems; `None` varies them.
@@ -66,16 +94,14 @@ pub fn start(path: &str, seed: Option<u64>) -> Result<(u32, usize), &'static str
     if active() {
         return Err(loaded);
     }
-    // Room for every agent's conversation: memory grows with the context alone.
-    let mem = llm::memory_needed(&mut storage::File::open(path)?, CONTEXT * AGENTS)?;
-    // The program that holds it: its code, stacks and the margin its heap leaves.
-    let mem = mem + mem / 15 + (8 << 20);
+    let mem = needs(path)?;
     // Nothing may come between the check and the new job.
     let id = STARTING.with(|()| {
         if active() {
             return Err(loaded);
         }
-        let id = sched::submit(jobs::Kind::Chat, Priority::High, mem)?;
+        let id = sched::submit(jobs::Kind::Chat, Priority::High, mem, 0)?;
+        agents::dropped();
         CHAT.with(|c| {
             (c.path, c.seed, c.question_len, c.stop, c.forget) = (short, seed.unwrap_or(0), 0, false, false);
             (c.view.job, c.view.state) = (id, ChatState::Waiting);
@@ -130,7 +156,7 @@ pub fn ask(text: &str, echo: bool) -> Result<(), &'static str> {
         return Err("no model is loaded, see 'chat'");
     }
     let job = CHAT.with(|c| {
-        if c.view.state != ChatState::Ready || c.question_len > 0 {
+        if c.view.state != ChatState::Ready || c.question_len > 0 || agents::any_waiting() {
             return Err("the model is busy");
         }
         c.question[..text.len()].copy_from_slice(text.as_bytes());
@@ -145,25 +171,18 @@ pub fn ask(text: &str, echo: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Answer `n` questions at once, each in a conversation of its own, as `n` agents
-/// would ask. How it went comes from `agents_done`.
-pub fn agents(n: usize) -> Result<(), &'static str> {
-    if !(1..=AGENTS).contains(&n) {
-        return Err("give between 1 and 8 agents");
-    }
+/// Agents need a model. One that loads or answers a person takes them on afterwards.
+pub fn wants_agents() -> Result<(), &'static str> {
     if !active() {
         return Err("no model is loaded, see 'chat'");
     }
-    let job = CHAT.with(|c| {
-        if c.view.state != ChatState::Ready || c.question_len > 0 || c.agents > 0 {
-            return Err("the model is busy");
-        }
-        (c.agents, c.agents_done, c.stop) = (n, None, false);
-        c.view.state = ChatState::Writing;
-        Ok(c.view.job)
-    })?;
-    sched::wake_job(job);
+    CHAT.with(|c| c.agents_done = None);
     Ok(())
+}
+
+/// There is something new for the chat program.
+pub fn wake() {
+    sched::wake_job(CHAT.with(|c| c.view.job));
 }
 
 /// How the last `agents` went, once it is over; None while it runs.
@@ -213,10 +232,11 @@ pub fn forget() {
 /// The job itself: the `chat` program, in user mode. It holds the model in its
 /// own memory and reaches the conversation here through `call`.
 pub fn run(id: u32) -> Text {
-    let (path, seed) = CHAT.with(|c| (c.path, c.seed));
+    // Another core can get here before `start` has written down what to load.
+    let (path, seed) = STARTING.with(|()| CHAT.with(|c| (c.path, c.seed)));
     let seed = if seed == 0 { cpu::tsc() | 1 } else { seed };
     LOAD.with(|l| *l = Load { file: None, start: cpu::tsc(), logged: false });
-    crate::windows::run(id, &alloc::format!("chat {} {} {seed}", path.as_str(), CONTEXT * AGENTS), crate::windows::CHAT)
+    crate::windows::run(id, &alloc::format!("chat {} {} {seed}", path.as_str(), CONTEXT * TALKS), crate::windows::CHAT)
 }
 
 /// The model file while the program reads it, and when loading began.
@@ -236,7 +256,7 @@ pub mod op {
     /// read(buffer, len): the next bytes of the model.
     pub const READ: u64 = 1;
     /// next(question, used | limit << 32) -> what to do: QUESTION | len << 8,
-    /// FORGET, or AGENTS | n << 8. Waits until there is something.
+    /// FORGET, or AGENTS. Waits until there is something.
     pub const NEXT: u64 = 2;
     /// reading(percent): reading the question.
     pub const READING: u64 = 3;
@@ -248,6 +268,15 @@ pub mod op {
     pub const ANSWERED: u64 = 6;
     /// agents_done(text, len).
     pub const AGENTS_DONE: u64 = 7;
+    /// agent_next(question, others) -> 1 | number << 8 | len << 16 for one that joins,
+    /// or 0. With `others` it waits while all of them are paused.
+    pub const AGENT_NEXT: u64 = 8;
+    /// agent_shares() -> two bits per agent, see `agents::shares`.
+    pub const AGENT_SHARES: u64 = 9;
+    /// agent_text(number, bytes, len) -> 1 if it goes on.
+    pub const AGENT_TEXT: u64 = 10;
+    /// agent_ended(number, end).
+    pub const AGENT_ENDED: u64 = 11;
     pub const QUESTION: u64 = 1;
     pub const FORGET: u64 = 2;
     pub const AGENTS: u64 = 3;
@@ -260,16 +289,37 @@ pub enum Refused {
     Bad(&'static str),
 }
 
+static BESIDE: Global<ai::yielding::Yielding> = Global::new(ai::yielding::Yielding::new());
+
+/// The model wrote a token: see whether other jobs slow it down, and hold them back then.
+fn wrote() {
+    let others = sched::beside_model();
+    let (change, held, found) = BESIDE.with(|b| {
+        let was = b.found();
+        let change = b.token(cpu::uptime_micros(), others);
+        (change, b.holds(), b.found() && !was)
+    });
+    if held {
+        sched::hold_back(change.is_some());
+    } else if change.is_some() {
+        sched::let_go();
+    }
+    if found {
+        log!("[chat] other jobs slowed the model down, so they get little processor time while it writes");
+    }
+}
+
 /// A call from the chat program, job `id`, with its arguments. `slow` runs work
-/// that may wait. `memory` checks that a range is the program's own.
-pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) -> bool, slow: &dyn Fn(&mut dyn FnMut())) -> Result<u64, Refused> {
+/// that may wait. `memory` checks that a range is the program's own, and
+/// may be written if its last argument says so.
+pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64, bool) -> bool, slow: &dyn Fn(&mut dyn FnMut())) -> Result<u64, Refused> {
     if CHAT.with(|s| s.view.job) != id {
         return Err(Refused::Bad("is not the chat job"));
     }
     let path = CHAT.with(|s| s.path);
     let failed = |e: &str| Refused::Load(Text::new(format_args!("could not load {}: {e}", path.as_str())));
-    let bytes = |at: u64, len: u64| -> Result<&'static mut [u8], Refused> {
-        if !memory(at, len) {
+    let bytes = |at: u64, len: u64, out: bool| -> Result<&'static mut [u8], Refused> {
+        if !memory(at, len, out) {
             return Err(Refused::Bad("passed the chat an address outside its memory"));
         }
         // SAFETY: the range is the program's own, and stays while it runs.
@@ -287,7 +337,7 @@ pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) 
             Ok(size)
         }
         op::READ => {
-            let buf = bytes(a, b)?;
+            let buf = bytes(a, b, true)?;
             let mut file = LOAD.with(|l| l.file.take()).ok_or(Refused::Bad("read a model it did not open"))?;
             let mut read = Ok(());
             slow(&mut || read = llm::Source::read(&mut file, buf));
@@ -299,22 +349,26 @@ pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) 
             Ok(0)
         }
         op::NEXT => {
-            let question = bytes(a, QUESTION as u64)?;
+            let question = bytes(a, QUESTION as u64, true)?;
             CHAT.with(|s| {
                 (s.view.tokens, s.view.limit) = (b as u32, (b >> 32) as u32);
-                if s.question_len == 0 && !s.forget && s.agents == 0 {
+                if s.question_len == 0 && !s.forget {
                     s.view.state = ChatState::Ready;
                 }
             });
+            tell_news();
+            BESIDE.with(|b| b.rest());
             // Only now, so that a question asked as soon as this appears is taken.
             let first = LOAD.with(|l| (!core::mem::replace(&mut l.logged, true)).then(|| cpu::micros_since(l.start) / 1000));
             if let Some(ms) = first {
                 log!("[job {id}] {} is ready after {}.{:02} s", path.as_str(), ms / 1000, ms % 1000 / 10);
             }
-            slow(&mut || sched::block_unless(|| CHAT.with(|s| s.question_len > 0 || s.forget || s.agents > 0)));
+            slow(&mut || sched::block_unless(|| agents::any_waiting() || CHAT.with(|s| s.question_len > 0 || s.forget)));
+            let agents = agents::any_waiting();
             Ok(CHAT.with(|s| {
-                if s.agents > 0 {
-                    return op::AGENTS | (s.agents as u64) << 8;
+                if agents {
+                    s.view.state = ChatState::Writing;
+                    return op::AGENTS;
                 }
                 if s.forget {
                     // This also drops a question that came before.
@@ -329,18 +383,28 @@ pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) 
         }
         op::READING => {
             set(ChatState::Reading(a.min(100) as u8));
+            // What was found while it wrote last is likely still so.
+            if BESIDE.with(|b| {
+                b.rest();
+                b.found()
+            }) {
+                sched::hold_back(false);
+            }
+            tell_news();
             Ok(0)
         }
         op::TEXT => {
-            let text = bytes(a, b)?;
+            let text = bytes(a, b, false)?;
             let echo = CHAT.with(|s| {
                 (s.view.state, s.view.speed) = (ChatState::Writing, c as u32);
                 s.view.push(text);
                 s.echo
             });
+            tell_news();
             if echo {
                 ECHO.with(|e| e.add(text));
             }
+            wrote();
             Ok(0)
         }
         op::STOP => Ok(CHAT.with(|s| if a != 0 { core::mem::take(&mut s.stop) } else { s.stop }) as u64),
@@ -373,10 +437,29 @@ pub fn call(id: u32, op: u64, a: u64, b: u64, c: u64, memory: &dyn Fn(u64, u64) 
             Ok(0)
         }
         op::AGENTS_DONE => {
-            let text = core::str::from_utf8(bytes(a, b.min(96))?).unwrap_or("(not text)");
+            let text = core::str::from_utf8(bytes(a, b.min(96), false)?).unwrap_or("(not text)");
             let text = Text::new(format_args!("{text}"));
             log!("[agents] {}", text.as_str());
-            CHAT.with(|s| (s.agents, s.agents_done) = (0, Some(text)));
+            CHAT.with(|s| s.agents_done = Some(text));
+            Ok(0)
+        }
+        op::AGENT_NEXT => {
+            let question = bytes(a, QUESTION as u64, true)?;
+            // With everybody paused there is nothing to do until somebody is not.
+            if b != 0 {
+                slow(&mut || sched::block_unless(agents::active));
+            }
+            Ok(agents::next(question))
+        }
+        op::AGENT_SHARES => Ok(agents::shares()),
+        op::AGENT_TEXT => {
+            let text = bytes(b, c, false)?;
+            let goes_on = agents::text(a as usize, text);
+            wrote();
+            Ok(goes_on as u64)
+        }
+        op::AGENT_ENDED => {
+            agents::ended(a as usize, b);
             Ok(0)
         }
         _ => Err(Refused::Bad("made an unknown chat call")),

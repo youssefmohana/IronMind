@@ -68,6 +68,7 @@ impl Sound {
             outw(s.mixer + RATE, 22050);
             s.rate = inw(s.mixer + RATE) as u32;
         }
+        // SAFETY: the only sound card's memory, before the card is on.
         unsafe {
             let m = addr_of_mut!(MEMORY);
             for i in 0..BUFFERS {
@@ -93,7 +94,7 @@ impl Sound {
         while waiting < AHEAD {
             let mut sound = [0; SAMPLES];
             fill(self.rate, &mut sound);
-            // The card is not at this buffer: it is at most AHEAD buffers behind.
+            // SAFETY: the card is not at this buffer: it is at most AHEAD buffers behind.
             let buffer = unsafe { &mut *addr_of_mut!(MEMORY.buffers[self.next]) };
             for (both, s) in buffer.iter_mut().zip(sound) {
                 *both = [s; 2];

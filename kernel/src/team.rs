@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::{IpAddress, Ipv4Address};
-use team::{greeting, Key, Kind, Member, Members, Status, Wire, MOST, NONCE, PORT};
+use team::{greeting, Key, Kind, Member, Members, Status, Wire, HELLO, MOST, PORT};
 
 const FILE: &str = "/etc/team";
 const GREET_MS: u64 = 1000;
@@ -60,7 +60,8 @@ struct Team {
 /// One request of another machine.
 struct Line {
     socket: SocketHandle,
-    nonce: Option<[u8; NONCE]>,
+    /// For this connection alone, once its public half is sent.
+    secret: Option<[u8; 32]>,
     wire: Option<Wire>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
@@ -72,11 +73,6 @@ struct Line {
 
 static TEAM: Mutex<Option<Team>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
-
-fn random_nonce() -> [u8; NONCE] {
-    let r = cpu::random();
-    core::array::from_fn(|i| r[i])
-}
 
 // ---- Joining
 
@@ -147,7 +143,7 @@ fn close() {
     }
 }
 
-fn tcp_socket(receive: usize, send: usize) -> tcp::Socket<'static> {
+pub(crate) fn tcp_socket(receive: usize, send: usize) -> tcp::Socket<'static> {
     let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; receive]), tcp::SocketBuffer::new(vec![0; send]));
     // Half a connection must not keep a line for ever.
     s.set_timeout(Some(smoltcp::time::Duration::from_secs(10)));
@@ -159,15 +155,16 @@ fn tcp_socket(receive: usize, send: usize) -> tcp::Socket<'static> {
 pub extern "C" fn task() -> ! {
     loop {
         if ON.load(Ordering::Relaxed) {
-            TEAM.with(|t| {
-                if let Some(t) = t {
+            let talking = TEAM.with(|t| {
+                t.as_mut().is_some_and(|t| {
                     let _ = net::with(|n| {
                         t.step(n);
                         Ok(())
                     });
-                }
+                    t.running.is_some() || t.lines.iter().any(|l| l.secret.is_some())
+                })
             });
-            sched::sleep(1);
+            if talking { sched::nap() } else { sched::sleep(1) }
         } else {
             sched::block_unless(|| ON.load(Ordering::Relaxed));
         }
@@ -293,24 +290,24 @@ impl Team {
 
 impl Line {
     fn new(socket: SocketHandle) -> Self {
-        Line { socket, nonce: None, wire: None, inbox: Vec::new(), outbox: Vec::new(), command: None, ended: false, since: 0, alive_at: 0 }
+        Line { socket, secret: None, wire: None, inbox: Vec::new(), outbox: Vec::new(), command: None, ended: false, since: 0, alive_at: 0 }
     }
 
     /// Take what came in. Fails when the line is to be used for the next caller.
     fn step(&mut self, n: &mut Net, key: &Key, now: u64) -> Result<(), ()> {
         let s = n.sockets.get_mut::<tcp::Socket>(self.socket);
         if !s.is_open() {
-            if self.nonce.is_some() {
+            if self.secret.is_some() {
                 return Err(());
             }
             let _ = s.listen(PORT);
             return Ok(());
         }
-        let Some(nonce) = self.nonce else {
+        let Some(secret) = self.secret else {
             if s.may_send() {
-                let nonce = random_nonce();
-                self.outbox.extend_from_slice(&nonce);
-                (self.nonce, self.since) = (Some(nonce), now);
+                let secret = cpu::random();
+                self.outbox.extend_from_slice(&seal::public(&secret));
+                (self.secret, self.since) = (Some(secret), now);
             }
             return Ok(());
         };
@@ -325,10 +322,10 @@ impl Line {
         while s.can_recv() && self.inbox.len() < 2 * MOST {
             let _ = s.recv(|b| (b.len(), self.inbox.extend_from_slice(b)));
         }
-        if self.wire.is_none() && self.inbox.len() >= NONCE {
-            let caller: [u8; NONCE] = core::array::from_fn(|i| self.inbox[i]);
-            self.inbox.drain(..NONCE);
-            self.wire = Some(Wire::new(key, &nonce, &caller, false));
+        if self.wire.is_none() && self.inbox.len() >= HELLO {
+            let caller: [u8; HELLO] = core::array::from_fn(|i| self.inbox[i]);
+            self.inbox.drain(..HELLO);
+            self.wire = Some(Wire::new(key, &secret, &caller, false).map_err(|_| s.abort())?);
         }
         if let Some(w) = &mut self.wire {
             match w.open(&mut self.inbox) {
@@ -375,7 +372,7 @@ impl Line {
     }
 }
 
-fn send_some(n: &mut Net, socket: SocketHandle, outbox: &mut Vec<u8>) {
+pub(crate) fn send_some(n: &mut Net, socket: SocketHandle, outbox: &mut Vec<u8>) {
     let s = n.sockets.get_mut::<tcp::Socket>(socket);
     if !outbox.is_empty() && s.can_send() {
         let sent = s.send_slice(outbox).unwrap_or(0);
@@ -438,12 +435,12 @@ impl Call {
             self.heard = now;
         }
         let open = s.is_active();
-        if self.wire.is_none() && self.inbox.len() >= NONCE {
-            let called: [u8; NONCE] = core::array::from_fn(|i| self.inbox[i]);
-            self.inbox.drain(..NONCE);
-            let mine = random_nonce();
-            let mut w = Wire::new(&self.key, &called, &mine, true);
-            self.outbox.extend_from_slice(&mine);
+        if self.wire.is_none() && self.inbox.len() >= HELLO {
+            let called: [u8; HELLO] = core::array::from_fn(|i| self.inbox[i]);
+            self.inbox.drain(..HELLO);
+            let secret = cpu::random();
+            let mut w = Wire::new(&self.key, &secret, &called, true)?;
+            self.outbox.extend_from_slice(&seal::public(&secret));
             w.seal(Kind::Run, &self.command, &mut self.outbox);
             self.wire = Some(w);
         }
@@ -509,7 +506,7 @@ fn call(who: &str, command: &str, stop: &dyn Fn() -> bool, show: &mut dyn FnMut(
             break Ok(());
         }
         if quiet {
-            sched::sleep(1);
+            sched::nap();
         }
     };
     let names = calls.iter().map(|c| (c.name.clone(), c.done.unwrap_or(Err("stopped")))).collect();

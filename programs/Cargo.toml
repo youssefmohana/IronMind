@@ -61,6 +61,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "attack"
+path = "src/attack.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "crt"
 path = "src/crt.rs"
 test = false

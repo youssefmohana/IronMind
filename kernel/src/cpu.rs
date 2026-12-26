@@ -6,26 +6,34 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 pub fn outb(port: u16, v: u8) {
+    // SAFETY: kernel code only; the ports are those of devices the kernel drives, which do not
+    // touch memory through them unless given an address.
     unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack)) }
 }
 pub fn inb(port: u16) -> u8 {
     let v: u8;
+    // SAFETY: as in `outb`.
     unsafe { asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack)) }
     v
 }
 pub fn outw(port: u16, v: u16) {
+    // SAFETY: as in `outb`.
     unsafe { asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack)) }
 }
 pub fn inw(port: u16) -> u16 {
     let v: u16;
+    // SAFETY: as in `outb`.
     unsafe { asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack)) }
     v
 }
 pub fn outl(port: u16, v: u32) {
+    // SAFETY: as in `outb`. PCI settings go through here too, where `pci` writes only what turns a
+    // device on.
     unsafe { asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack)) }
 }
 pub fn inl(port: u16) -> u32 {
     let v: u32;
+    // SAFETY: as in `outb`.
     unsafe { asm!("in eax, dx", in("dx") port, out("eax") v, options(nomem, nostack)) }
     v
 }
@@ -38,18 +46,49 @@ pub unsafe fn wrmsr(msr: u32, v: u64) {
     asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
 }
 
+/// Where the page tables in use are.
+pub fn cr3() -> u64 {
+    let v;
+    // SAFETY: only reads.
+    unsafe { asm!("mov {}, cr3", out(reg) v, options(nomem, nostack)) };
+    v
+}
+pub fn cr4() -> u64 {
+    let v;
+    // SAFETY: only reads.
+    unsafe { asm!("mov {}, cr4", out(reg) v, options(nomem, nostack)) };
+    v
+}
+/// The extended features in use.
+pub fn efer() -> u64 {
+    // SAFETY: every 64-bit processor has this register.
+    unsafe { rdmsr(0xC000_0080) }
+}
+
 pub fn irq_off() {
+    // SAFETY: only this core's interrupts change, which is always allowed in the kernel.
     unsafe { asm!("cli", options(nostack)) }
 }
 pub fn irq_on() {
+    // SAFETY: as in `irq_off`. Who holds a `Global` lock has them off and never calls this.
     unsafe { asm!("sti", options(nostack)) }
 }
+/// Let the kernel touch programs' memory, until this core's flags are next restored:
+/// each interrupt and each switch of tasks closes it again. Without it, reaching
+/// into a program by mistake is a fault, where the processor has SMAP.
+pub fn open_programs() {
+    // SAFETY: sets only the flag that lets the kernel reach programs' pages. It changes no memory.
+    unsafe { asm!("pushfq", "or qword ptr [rsp], 0x40000", "popfq") }
+}
+
 pub fn irqs_enabled() -> bool {
     let flags: u64;
+    // SAFETY: reads the flags through the stack and leaves it as it was.
     unsafe { asm!("pushfq", "pop {}", out(reg) flags) }
     flags & 0x200 != 0
 }
 pub fn wait_for_interrupt() {
+    // SAFETY: stops the core until an interrupt. It touches nothing.
     unsafe { asm!("hlt", options(nomem, nostack)) }
 }
 pub fn halt() -> ! {
@@ -80,6 +119,8 @@ static BY_APIC: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
 /// Give this core its number. The first core is 0.
 pub fn set_core(n: usize) {
     if cpuid(0x8000_0000)[0] >= 0x8000_0001 && cpuid(0x8000_0001)[3] >> 27 & 1 == 1 {
+        // SAFETY: this register exists where `cpuid` has just named the feature, and only holds a
+        // number.
         unsafe { wrmsr(0xC000_0103, n as u64) }; // TSC_AUX, which `rdtscp` returns
         RDTSCP.store(true, Ordering::Relaxed);
     }
@@ -91,6 +132,7 @@ pub fn set_core(n: usize) {
 pub fn core() -> usize {
     if RDTSCP.load(Ordering::Relaxed) {
         let aux: u32;
+        // SAFETY: `set_core` saw that the processor has the instruction. It only reads.
         unsafe { asm!("rdtscp", out("eax") _, out("edx") _, out("ecx") aux, options(nomem, nostack)) };
         aux as usize
     } else {
@@ -106,7 +148,9 @@ pub struct Global<T> {
     owner: AtomicU32,
     value: UnsafeCell<T>,
 }
-unsafe impl<T> Sync for Global<T> {}
+// SAFETY: `with` gives out the value to one core at a time, with interrupts off, so also to one
+// task.
+unsafe impl<T: Send> Sync for Global<T> {}
 
 impl<T> Global<T> {
     pub const fn new(value: T) -> Self {
@@ -127,6 +171,7 @@ impl<T> Global<T> {
                     core::hint::spin_loop();
                 }
             }
+            // SAFETY: the lock is held, so this is the only reference.
             let r = f(unsafe { &mut *self.value.get() });
             self.owner.store(0, Ordering::Release);
             r
@@ -142,6 +187,7 @@ static TSC_PER_MS: AtomicU64 = AtomicU64::new(1_000_000);
 static BOOT_TSC: AtomicU64 = AtomicU64::new(0);
 
 pub fn tsc() -> u64 {
+    // SAFETY: every 64-bit processor has it. It only reads.
     unsafe { _rdtsc() }
 }
 pub fn set_clock(tsc_per_ms: u64) {
@@ -175,6 +221,7 @@ pub fn uptime_micros() -> u64 {
 
 #[allow(unused_unsafe)] // __cpuid became a safe function in newer toolchains
 pub fn cpuid(leaf: u32) -> [u32; 4] {
+    // SAFETY: every 64-bit processor has it. It only reads.
     let r = unsafe { core::arch::x86_64::__cpuid(leaf) };
     [r.eax, r.ebx, r.ecx, r.edx]
 }
@@ -199,6 +246,8 @@ static XSAVE: AtomicBool = AtomicBool::new(false);
 
 /// Turn on SSE, and AVX where the CPU has it.
 pub fn init_fp() {
+    // SAFETY: only the bits for features that `cpuid` names are set, at boot, before anything uses
+    // them.
     unsafe {
         let mut cr4: u64;
         asm!("mov {}, cr4", out(reg) cr4);
@@ -230,6 +279,8 @@ pub unsafe fn switch_fp(from: *mut FpState, to: *const FpState) {
 
 /// Forget all cached page translations of this core, global ones included.
 pub fn flush_tlb() {
+    // SAFETY: writing back what was there; the processor then forgets cached translations and
+    // nothing else.
     unsafe {
         let cr4: u64;
         asm!("mov {}, cr4", out(reg) cr4);
@@ -285,6 +336,7 @@ pub fn random() -> [u8; 32] {
         for _ in 0..8 {
             let word: u64;
             // Leaves 0 in the register if it has run dry.
+            // SAFETY: `cpuid` has just named the instruction. It writes one register.
             unsafe { asm!("rdrand {}", out(reg) word) };
             sum.add(&word.to_le_bytes());
         }

@@ -9,6 +9,7 @@ description = "RustOS desktop: drawing, windows and built-in apps. no_std, testa
 [dependencies]
 libm = "0.2"
 sh = { path = "../sh" }
+panel = { path = "../panel" }
 
 [dev-dependencies]
 ai = { path = "../ai" }

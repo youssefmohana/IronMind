@@ -10,6 +10,7 @@ Run from the repository in WSL, after ./build.sh and
 Usage: python3 tools/mixed.py [runs, default 3] [busy programs, default 4]"""
 import re, statistics, subprocess, sys, time
 
+from quiet import quiet
 from agents import CORES, EXE, MODEL, QUESTIONS, ROOT, os, select
 
 NAME = "ironmind-mixed"
@@ -84,17 +85,21 @@ def main():
     try:
         machine.expect("ironmind> ", 120)
         time.sleep(PAUSE)
+        # In turns, and the virtual machine stands still while Linux is measured.
         for _ in range(runs):
-            add("IronMind, alone", machine.ask(0))
-            add(f"IronMind, {busy} busy", machine.ask(busy))
+            add("IronMind, alone", quiet(lambda: machine.ask(0)))
+            add(f"IronMind, {busy} busy", quiet(lambda: machine.ask(busy)))
+            subprocess.run(["docker", "pause", NAME], capture_output=True)
+            time.sleep(PAUSE)
+            add("Linux, alone", quiet(lambda: linux(0)))
+            add(f"Linux, {busy} busy", quiet(lambda: linux(busy)))
+            add(f"Linux, niced, {busy} busy", quiet(lambda: linux(busy, 19)))
+            subprocess.run(["docker", "unpause", NAME], capture_output=True)
+            time.sleep(PAUSE)
     finally:
+        subprocess.run(["docker", "unpause", NAME], capture_output=True)
         subprocess.run(["docker", "kill", NAME], capture_output=True)
         machine.p.wait(60)
-    time.sleep(PAUSE)
-    for _ in range(runs):
-        add("Linux, alone", linux(0))
-        add(f"Linux, {busy} busy", linux(busy))
-        add(f"Linux, niced, {busy} busy", linux(busy, 19))
     print(f"\n| {CORES} cores, medians of {runs} | Answers | First word |\n|---|---|---|")
     for name, r in results.items():
         print(f"| {name} | {statistics.median(x[0] for x in r):.1f} tokens/s | {statistics.median(x[1] for x in r):.0f} ms |")

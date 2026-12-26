@@ -739,6 +739,9 @@ impl Run<'_> {
         if matches!(args[0].as_str(), "edit" | "nano" | "vi") && args.len() > 1 {
             args[1] = self.path(&args[1]);
         }
+        if args[0] == "iron" {
+            args.insert(1, self.path("."));
+        }
         let args = args.as_slice();
         self.sh.status = match self.os.system(args) {
             Some(Ok(out)) => self.emit(out.as_bytes()).is_err() as i32,

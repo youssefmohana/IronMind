@@ -6,8 +6,8 @@
 use crate::cpu::{inb, outb, Global};
 use crate::{console, sched};
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
-use ui::{Event, Key};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use ui::{Arrow, Event, Key};
 
 const DATA: u16 = 0x60;
 const COMMAND: u16 = 0x64;
@@ -30,6 +30,7 @@ impl<T: Copy, const N: usize> Queue<T, N> {
     }
     /// Drops the item when full.
     fn push(&mut self, item: T) {
+        let _ = SINCE.compare_exchange(0, crate::cpu::uptime_micros(), Ordering::Relaxed, Ordering::Relaxed);
         if !self.is_full() {
             self.items[self.tail % N] = item;
             self.tail += 1;
@@ -50,6 +51,15 @@ struct Ps2 {
     alt: bool,
     ctrl: bool,
     caps: bool,
+    /// The Windows key is held, and so far no other key with it.
+    windows: bool,
+    windows_alone: bool,
+    /// The same for Caps Lock, which also works as a Windows key while it is held:
+    /// the computer around a virtual machine keeps the real one for itself.
+    caps_held: bool,
+    caps_alone: bool,
+    /// When either was last pressed or repeated, in ticks.
+    windows_at: u64,
     /// The last byte announced a key from the extended set.
     extended: bool,
     packet: [u8; 3],
@@ -57,6 +67,7 @@ struct Ps2 {
 }
 
 static SERIAL: Global<Queue<u8, 256>> = Global::new(Queue::new(0));
+static SINCE: AtomicU64 = AtomicU64::new(0);
 static EVENTS: Global<Queue<Event, 256>> = Global::new(Queue::new(Event::Key(Key::Enter)));
 static PS2: Global<Ps2> = Global::new(Ps2 {
     present: false,
@@ -64,6 +75,11 @@ static PS2: Global<Ps2> = Global::new(Ps2 {
     alt: false,
     ctrl: false,
     caps: false,
+    windows: false,
+    windows_alone: false,
+    caps_held: false,
+    caps_alone: false,
+    windows_at: 0,
     extended: false,
     packet: [0; 3],
     filled: 0,
@@ -101,6 +117,10 @@ pub fn usb_event(e: Event) {
 }
 pub fn next_event() -> Option<Event> {
     EVENTS.with(|q| q.pop())
+}
+/// When the oldest event came that nobody has asked about, in microseconds, or 0.
+pub fn waiting_since() -> u64 {
+    SINCE.swap(0, Ordering::Relaxed)
 }
 pub fn has_event() -> bool {
     EVENTS.with(|q| !q.is_empty())
@@ -152,6 +172,8 @@ static VM_LAST: Global<(u16, u16, bool)> = Global::new((0, 0, false));
 /// Ask the virtual machine something. Returns eax, ebx and ecx.
 fn vm_call(command: u32, argument: u32) -> [u32; 4] {
     let (a, b, c, d): (u32, u64, u32, u32);
+    // SAFETY: called only in a virtual machine, which answers on this port with numbers in
+    // these registers. No command that is sent makes it write into memory.
     unsafe {
         // The compiler keeps rbx for itself.
         asm!(
@@ -201,7 +223,9 @@ fn poll_vm_mouse() {
     }
 }
 
-pub fn poll() {
+/// Take what the devices have. Whether that was something from the user.
+pub fn poll() -> bool {
+    let before = SERIAL.with(|q| q.tail) + EVENTS.with(|q| q.tail);
     for _ in 0..16 {
         // When the shell is busy, leave input in the port so that the sender waits.
         if SERIAL.with(|q| q.is_full()) {
@@ -236,6 +260,7 @@ pub fn poll() {
             }
         }
     });
+    SERIAL.with(|q| q.tail) + EVENTS.with(|q| q.tail) != before
 }
 
 /// US layout, scancode set 1. Zero means no character.
@@ -243,32 +268,94 @@ const PLAIN: &[u8] = b"\0\x001234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\z
 const SHIFTED: &[u8] = b"\0\0!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 const _: () = assert!(PLAIN.len() == 58 && SHIFTED.len() == 58);
 
+/// A held key repeats, at the latest after this many ticks. One that is silent for
+/// longer was let go without a word: the outer computer may keep that for itself.
+const SILENT: u64 = 1000;
+
 impl Ps2 {
+    /// Is the Windows key held, or Caps Lock in its place? Another key stops its
+    /// repeating, so each key that uses it counts as a sign of life.
+    fn windows_held(&mut self) -> bool {
+        let now = crate::sched::ticks();
+        if now - self.windows_at > SILENT {
+            (self.windows, self.caps_held) = (false, false);
+        }
+        let held = self.windows || self.caps_held;
+        if held {
+            self.windows_at = now;
+        }
+        held
+    }
+
     fn key(&mut self, code: u8) -> Option<Key> {
         if code == 0xE0 {
             self.extended = true;
             return None;
         }
         if core::mem::take(&mut self.extended) {
+            let held = self.windows_held();
+            let arrow = |arrow: Arrow| match (held, self.shift, self.ctrl) {
+                (true, true, _) => Some(Key::Shift(arrow)),
+                (true, ..) => Some(Key::Snap(arrow)),
+                (_, false, false) => Some(arrow.key()),
+                (_, shift, ctrl) => Some(Key::Held { arrow, shift, ctrl }),
+            };
+            // The Windows key opens the launcher when it is let go, unless it was held for another key.
+            if (0x47..=0x51).contains(&code) {
+                (self.windows_alone, self.caps_alone) = (false, false);
+            }
             return match code {
-                0x48 => Some(Key::Up),
-                0x50 => Some(Key::Down),
-                0x4B => Some(Key::Left),
-                0x4D => Some(Key::Right),
-                0x47 => Some(Key::Home),
-                0x4F => Some(Key::End),
+                0x48 => arrow(Arrow::Up),
+                0x50 => arrow(Arrow::Down),
+                0x4B => arrow(Arrow::Left),
+                0x4D => arrow(Arrow::Right),
+                0x47 => arrow(Arrow::Home),
+                0x4F => arrow(Arrow::End),
                 0x53 => Some(Key::Delete),
                 0x1D | 0x9D => {
                     self.ctrl = code == 0x1D;
                     None
                 }
-                0x49 => Some(Key::PageUp),
-                0x51 => Some(Key::PageDown),
-                0x5B | 0x5C => Some(Key::Menu),
+                0x49 => arrow(Arrow::PageUp),
+                0x51 => arrow(Arrow::PageDown),
+                0x5B | 0x5C => {
+                    // A held key repeats.
+                    self.windows_alone |= !self.windows;
+                    self.windows = true;
+                    self.windows_at = crate::sched::ticks();
+                    None
+                }
+                0xDB | 0xDC => {
+                    self.windows = false;
+                    core::mem::take(&mut self.windows_alone).then_some(Key::Menu)
+                }
                 0x1C => Some(Key::Enter),
                 0x35 => Some(Key::Char('/')),
                 _ => None,
             };
+        }
+        match code {
+            0x3A => {
+                self.caps_alone |= !self.caps_held;
+                self.caps_held = true;
+                self.windows_at = crate::sched::ticks();
+                return None;
+            }
+            0xBA => {
+                self.caps_held = false;
+                self.caps ^= core::mem::take(&mut self.caps_alone);
+                return None;
+            }
+            0x2A | 0x36 | 0x38 | 0x1D | 0x80.. => {}
+            _ => {
+                (self.windows_alone, self.caps_alone) = (false, false);
+                if self.windows_held() {
+                    return match *PLAIN.get(code as usize)? {
+                        c @ (b' '..=b'~' | b'\n') => Some(Key::Super(c as char, self.shift)),
+                        _ => None,
+                    };
+                }
+            }
         }
         match code {
             0x2A | 0x36 if self.alt => {
@@ -287,7 +374,6 @@ impl Ps2 {
             0x9D => self.ctrl = false,
             0x01 => return Some(if self.ctrl { Key::Menu } else { Key::Escape }),
             0x3E if self.alt => return Some(Key::CloseWindow),
-            0x3A => self.caps = !self.caps,
             0x0F if self.alt => return Some(Key::AltTab),
             _ => {
                 let table = if self.shift { SHIFTED } else { PLAIN };
@@ -295,6 +381,7 @@ impl Ps2 {
                     0 => None,
                     b's' | b'S' if self.ctrl => Some(Key::Save),
                     b if self.ctrl && b.is_ascii_alphabetic() => Some(Key::Ctrl(b.to_ascii_lowercase())),
+                    b'/' | b' ' if self.ctrl => Some(Key::Ctrl(*table.get(code as usize)?)),
                     _ if self.ctrl => None,
                     b'\t' => Some(Key::Tab),
                     b'\n' => Some(Key::Enter),

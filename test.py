@@ -7,7 +7,7 @@ Set MODEL to a chat model (Qwen2.5 in GGUF format) to also test chatting. This i
 slow without KVM. "test.py chat" tests only that, "test.py music"
 only the sound."""
 import codecs
-import hashlib, os, random, re, selectors, shutil, signal, socket, subprocess, sys, tempfile, threading, time, zlib
+import functools, glob, hashlib, http.server, importlib, os, random, re, selectors, shutil, signal, socket, subprocess, sys, tempfile, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from struct import pack, unpack
 
@@ -74,10 +74,12 @@ class Machine:
             if m:
                 self.mark += m.end()
                 return m
+            assert "[memory] BUG" not in self.log[-20000:], self.log[-1500:]
             if "KERNEL HALTED" in self.log:
                 raise AssertionError(f"no match for {pattern!r}, the kernel halted:\n{self.log[-2500:]}")
             if time.time() > end:
-                raise AssertionError(f"no match for {pattern!r}\n{self.diagnose()}")
+                before = self.log[self.mark:][-1500:]
+                raise AssertionError(f"no match for {pattern!r} in\n{before}\n{self.diagnose()}")
             if self.sel.select(0.2):
                 data = os.read(self.p.stdout.fileno(), 65536)
                 if not data:
@@ -194,8 +196,8 @@ class Machine:
 ACCENT = "f47b3c"
 TEAL = "3cc8b4"
 # Icons in the dock, at 1280 x 800. Windows also open at known places.
-ICONS = {name: (360 + 64 * i, 755) for i, name in enumerate(
-    "Terminal Chat Files Editor Monitor Lab Bench Music Calculator Clock System".split())}
+ICONS = {name: (200 + 64 * i, 755) for i, name in enumerate(
+    "Terminal Chat Agents Files Editor Review Builds Monitor Lab Bench Music Calculator Clock Team Apps System".split())}
 
 
 def in_front(at, app):
@@ -369,20 +371,316 @@ def apps(ok, disk):
         m.stop()
 
 
-def network(ok, disk):
-    """DHCP, TCP and an HTTP download from a server on this computer, which the
-    virtual machine reaches at 10.0.2.2."""
-    import functools, http.server
-    folder = tempfile.mkdtemp()
-    data = random.Random(2).randbytes(1_500_000)
-    open(os.path.join(folder, "model.bin"), "wb").write(data)
+PROBE = """name = "probe"
+version = "%s"
+run = "probe.wasm"
+memory = "4M"
+[can]
+window = true
+files = ["/docs"]
+network = ["10.0.2.2:%d"]
+[why]
+files = "to keep your notes"
+"""
+
+
+def web(folder):
+    """A web server on this computer for `folder`: (server, port)."""
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a):
             pass
-    handler = functools.partial(Quiet, directory=folder)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=folder))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_address[1]
+    return server, server.server_address[1]
+
+
+def rights(ok, disk):
+    """Packages, what their apps have to ask for, and what they then can do."""
+    sys.path.insert(0, os.path.join(HERE, "tools"))
+    import guest
+    packs = importlib.import_module("iron-pack")
+    folder = tempfile.mkdtemp()
+    at = lambda *n: os.path.join(folder, *n)
+    server, port = web(folder)
+    for key in ("author", "stranger"):
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", at(key)], check=True, capture_output=True)
+    with open(at("text"), "w") as f:
+        f.write("hello world!")
+    steps = [
+        ("own-open", "open", 3, "kept.txt", 1), ("own-write", "write", "mine"), ("own-close", "close"),
+        ("escape", "open", 3, "../../../secret", 0),
+        ("docs-open", "open", 4, "new.txt", 1), ("docs-write", "write", "from the app"), ("docs-close", "close"),
+        ("up", "open", 4, "../secret", 0),
+        ("get", "get", f"http://10.0.2.2:{port}/text"), ("elsewhere", "get", "http://10.0.2.2:1/text"),
+        ("model", "ask", "hello"),
+        ("show", "show", guest.window("Probe", ("card", "A window of an app"), ("text", "It says hello."), ("button", "Press me"), "end")),
+        ("wait", "wait", 60000),
+    ]
+
+    def package(version, key, out):
+        os.makedirs(at("app"), exist_ok=True)
+        with open(at("app", "probe.wasm"), "wb") as f:
+            f.write(guest.app(steps))
+        with open(at("app", "app.toml"), "w") as f:
+            f.write(PROBE % (version, port))
+        with open(at(out), "wb") as f:
+            f.write(packs.pack(at("app"), at(key)))
+        return at(out)
+
+    first = package("1.0", "author", "probe-1.iron")
+    host(disk, "put", first, "/probe.iron")
+    with open(first, "rb") as f:
+        bad = bytearray(f.read())
+    bad[-9] ^= 1
+    with open(at("bad"), "wb") as f:
+        f.write(bad)
+    host(disk, "put", at("bad"), "/bad.iron")
+    host(disk, "put", package("2.0", "stranger", "x"), "/other.iron")
+    package("2.0", "author", "probe-2.iron")
+    os.remove(first)
+    with open(at("index"), "wb") as f:
+        f.write(packs.index(folder, at("author")))
+    m = Machine(disk)
+    prompt = lambda line: (m.send(line), m.expect("ironmind> "))
+    try:
+        m.expect("ironmind> ", 180)
+        m.send("iron add /bad.iron")
+        m.expect("the signature is wrong")
+        m.send("iron add /probe.iron")
+        m.expect(r"it may ask to .*/docs")
+        m.expect("its author says: to keep your notes")
+        change = m.expect(r"accept (\d+) installs it")[1]
+        m.send("app probe")
+        m.expect("no such file")
+        m.send(f"accept {change}")
+        m.expect("accepted")
+        m.send("iron list")
+        m.expect(r"probe  1\.0")
+        ok("a signed package is held until a yes, a changed one is refused")
+
+        prompt("mkdir /docs")
+        prompt("echo hidden > /secret")
+        m.send("app probe")
+        job = m.expect(r"job (\d+) runs probe")[1]
+        ask = m.expect(rf"\[app {job}\] probe asks to .*/docs.*iron allow (\d+) once")[1]
+        m.screen("25-question")
+        m.send(f"iron allow {ask} always")
+        said = lambda what, code: m.expect(rf"\[app {job}\] {what}={code}")
+        for step in ("own-open", "own-write", "own-close"):
+            said(step, r"\+000")
+        said("escape", r"\+076")
+        for step in ("docs-open", "docs-write", "docs-close"):
+            said(step, r"\+000")
+        said("up", r"\+076")
+        ask = m.expect(rf"\[app {job}\] probe asks to talk to 10.0.2.2:{port}.*iron allow (\d+) once")[1]
+        m.send(f"iron allow {ask} no")
+        said("get", "-002")
+        said("elsewhere", "-002")
+        said("model", "-002")
+        said("show", r"\+000")
+        time.sleep(1)
+        m.screen("26-guest")
+        m.send(f"iron inspect {job}")
+        m.expect(r"may .*/docs")
+        m.expect(r"may not .*10.0.2.2")
+        m.expect(r"get \d+, 2 refused")
+        ok("an app reaches its own folder and what it was allowed, nothing else, see screenshots/")
+        m.monitor("sendkey alt-f4")
+        said("wait", r"\+\d+")
+        m.expect(rf"\[job {job}\] done")
+        m.send("cat /docs/new.txt")
+        m.expect("no such file")
+        m.send("cat /apps/data/0-probe/kept.txt")
+        m.expect("mine")
+        m.send("review")
+        m.expect("/docs/new.txt")
+        m.send("accept")
+        m.expect("accepted")
+        m.send("cat /docs/new.txt")
+        m.expect("from the app")
+        ok("closing its window ends it, and what it wrote into the user's folder waited for a yes")
+
+        m.send("app probe")
+        job = m.expect(r"job (\d+) runs probe")[1]
+        ask = m.expect(rf"\[app {job}\] probe asks to talk to .*iron allow (\d+) once")[1]
+        m.send(f"iron allow {ask} once")
+        said("get", r"\+012")
+        m.send(f"kill {job}")
+        m.expect(rf"\[job {job}\] stopped")
+        ok("what was allowed for good is not asked again, and an allowed address works")
+
+        m.send("iron add /other.iron --yes")
+        m.expect("signed with key .* until now")
+        m.send(f"iron source add http://10.0.2.2:{port}/index {packs.public(at('author')).hex()}")
+        m.expect("ironmind> ")
+        m.send("iron update --yes")
+        m.expect(r"probe 2\.0, signed")
+        m.send("iron lock")
+        m.expect(r"probe 2\.0 [0-9a-f]{64}")
+        m.send("iron back probe")
+        m.expect(r"probe is 1\.0 again")
+        server.shutdown()
+        server.server_close()
+        m.send("iron fetch")
+        m.expect("probe 2.0 is installed already|probe 2.0, signed")
+        m.send("iron remove probe")
+        m.expect("removed")
+        m.send("iron fetch")
+        m.expect(r"installed, start it with: app probe")
+        m.send("su guest")
+        m.send("iron remove probe")
+        m.expect("only root")
+        ok("packages update from a signed list, go back, and come from the cache without a network")
+    finally:
+        m.stop()
+
+
+def builds(ok, disk):
+    """Projects are built on another computer, here this one, with commands of their own."""
+    program = os.environ.get("IRON_HOST", os.path.join(HERE, "tools", "iron-host"))
+    folder = tempfile.mkdtemp()
+    server = subprocess.Popen([program, folder], stdout=subprocess.PIPE, text=True)
+    host(disk, "put", os.path.join(HERE, "wasm", "apps", "hello.wasm"), "/hello.wasm")
+    m = Machine(disk)
+    try:
+        key = re.search(r"[0-9a-f]{64}", server.stdout.readline())[0]
+        host_it = lambda: m.send(f"iron host add 10.0.2.2 {key}")
+        m.expect("ironmind> ", 180)
+        m.send("mkdir -p /p/src; cd /p")
+        m.send("iron build")
+        m.expect("no build machine is known")
+        host_it()
+        m.expect("projects are built on 10.0.2.2 from now on")
+        m.send("cp /hello.wasm /p/src/hello.wasm")
+        m.send("write iron.toml 'build = \"mkdir -p build && cp src/hello.wasm build/x.wasm && echo built $(cat src/a.rs)\"'")
+        m.send("echo 'test = \"sh check.sh\"' >> iron.toml")
+        m.send("write src/a.rs one")
+        m.send("iron run")
+        m.expect("built one")
+        m.expect("Hello from a WebAssembly app on IronMind!")
+        ok("a project is built on the build machine, and what comes back runs here in the sandbox")
+
+        m.send("write check.sh 'grep -q two src/a.rs || { echo src/a.rs:1:1: error: not two; exit 1; }'")
+        m.send("iron test")
+        m.expect("/p/src/a.rs:1: not two")
+        m.expect("failed")
+        m.send("iron watch test")
+        m.expect("waiting for the next save")
+        # The desktop's session saves while this one watches.
+        m.type("write /p/src/a.rs two\n")
+        m.expect("ok, waiting for the next save", 20)
+        m.p.stdin.write(b"\x03")
+        m.p.stdin.flush()
+        m.expect(r"ironmind\S*> ")
+        ok("tests report file and line, and run again after a save")
+
+        ms = []
+        for i in range(5):
+            m.send("time iron build")
+            ms.append(float(m.expect(r"(\d+(?:\.\d+)?) ms")[1]))
+        ok(f"a build with nothing to do takes {sorted(ms)[2]:.0f} ms, the shell's start included")
+        server.kill()
+        server.wait()
+        m.send("iron build")
+        m.expect("the build machine is not there|does not answer", 30)
+        ok("without the build machine it says so")
+    finally:
+        server.kill()
+        m.stop()
+
+
+def fix(ok, model):
+    """What the model does for a developer: it repairs a test on a build machine, explains
+    a failed command, drafts a commit and finishes a line. Its words are its own, so this
+    checks what must hold whatever it says."""
+    disk = os.path.join(tempfile.mkdtemp(), "fix.img")
+    host(disk, "create", os.path.getsize(model) * 3 // 2 >> 20)
+    host(disk, "put", model, "/models/test.gguf")
+    code = "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n"
+    # There is no compiler here, so this reads the one expression that matters.
+    check = """import re
+body = re.search(r"-> i32 \\{(.*?)\\}", open("src/lib.rs").read(), re.S)[1]
+got = eval(body.replace("return", "").strip().rstrip(";"), {"a": 2, "b": 3})
+if got != 5:
+    print(f"error: 2 + 3 must be 5, not {got}\\n --> src/check.rs:3:5")
+    raise SystemExit(1)
+"""
+    test = "#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n"
+    folder = os.path.dirname(disk)
+    for name, text in {"src/lib.rs": code, "src/check.rs": test, "check.py": check, "iron.toml": 'test = "python3 check.py #"\n'}.items():
+        path = os.path.join(folder, name.replace("/", "_"))
+        with open(path, "w") as f:
+            f.write(text)
+        host(disk, "put", path, "/p/" + name)
+    program = os.environ.get("IRON_HOST", os.path.join(HERE, "tools", "iron-host"))
+    server = subprocess.Popen([program, tempfile.mkdtemp()], stdout=subprocess.PIPE, text=True)
+    m = Machine(disk)
+    try:
+        key = re.search(r"[0-9a-f]{64}", server.stdout.readline())[0]
+        m.expect("ironmind> ", 180)
+        m.send(f"iron host add 10.0.2.2 {key}")
+        m.expect("from now on")
+        m.send("cat /nothing")
+        m.expect("/nothing: ")
+        m.send("??")
+        m.expect("cat - .*usage: cat")
+        ok("?? without a model shows the command's help")
+        m.send("chat")
+        m.expect("is ready after", 120)
+        m.send("cat /nothing")
+        m.expect("/nothing: ")
+        start = time.time()
+        m.send("??")
+        said = m.expect(r"\?\?\n(?:\[[^\n]*\n)*([\s\S]{20,}?)\nironmind> ", 60)[1]
+        ok(f"?? explains the last command in {time.time() - start:.1f} s: {said[:90]!r}")
+
+        m.send("cd /p; iron fix adds")
+        how = m.expect(r"(adds passes, held as (\d+)|no fix found, nothing was changed)", 180)
+        m.send("cat src/lib.rs")
+        m.expect("a - b")
+        if how[2]:
+            m.send(f"accept {how[2]}")
+            m.expect("accepted")
+            m.send("iron test adds; echo end-$((1+1))")
+            assert "failed" not in m.expect(r"([\s\S]*?)end-2", 60)[1]
+        ok("the model repaired the test, and the files changed only after a yes" if how[2] else "the model found no repair, and nothing was changed")
+
+        m.send("cd /p; git init; git add src; git commit")
+        said = m.expect(r'nothing was committed; a suggestion:\n  git commit -m "([^\n]+)"\n', 60)[1]
+        ok(f"git commit without a message drafts one: {said!r}")
+
+        # In the editor: open by name, finish a line.
+        press = lambda k: (m.monitor(f"sendkey {k} 20"), time.sleep(0.5))
+        m.pointer = (640, 400)
+        m.click(*ICONS["Editor"])
+        press("ctrl-p")
+        m.type("lib p/src")
+        m.screen("25-open")
+        m.type("\n")
+        for k in ["ctrl-end", "ret"]:
+            press(k)
+        m.type("pub fn sub(a")
+        press("ctrl-spc")
+        time.sleep(1.5)
+        m.screen("26-finish")
+        press("tab")
+        press("ctrl-s")
+        time.sleep(1)
+        m.send("tail -1 src/lib.rs")
+        said = m.expect(r"src/lib.rs\n(pub fn sub[^\n]*?)(?:ironmind\S*> |\n)")[1]
+        ok(f"the editor opens a file by a part of its name, and finishes a line when asked: {said!r}")
+    finally:
+        server.kill()
+        m.stop()
+
+
+def network(ok, disk):
+    """DHCP, TCP and an HTTP download from a server on this computer, which the
+    virtual machine reaches at 10.0.2.2."""
+    folder = tempfile.mkdtemp()
+    data = random.Random(2).randbytes(1_500_000)
+    open(os.path.join(folder, "model.bin"), "wb").write(data)
+    server, port = web(folder)
     m = Machine(disk)
     try:
         m.expect("network: virtio card", 180)
@@ -559,13 +857,19 @@ def windows(ok, disk):
         m.expect(rf"\[app {n + 4}\] Hello from a Rust program on IronMind!")
         m.expect(rf"\[app {n + 4}\] saved and read back \d+ bytes")
         m.expect(rf"\[job {n + 4}\] done hello-rust.exe exited with 0")
+        m.expect(rf"\[job {n + 4}\] 1 changes to files are held as (\d+)")
+        m.send("cat /rust-hello.txt")
+        m.expect("cat: /rust-hello.txt: no such file")
+        m.send("accept")
+        m.expect("accepted 1 change")
         m.send("cat /rust-hello.txt")
         m.expect("written by a program in user mode")
         ok("a Rust program prints, keeps time and saves a file through system calls")
         m.send("app winapi.exe")
         m.expect(rf"\[app {n + 5}\] TLS, heap, virtual memory and files work")
         m.expect(rf"\[job {n + 5}\] done winapi.exe exited with 0")
-        m.send("cat /winapi.txt")
+        m.expect(rf"\[job {n + 5}\] 1 changes to files are held as")
+        m.send("accept; cat /winapi.txt")
         m.expect("files from a Windows program")
         ok("a Windows program uses thread-local storage, its heap, virtual memory and files")
         # A C program as MSVC builds it, with the C runtime in DLLs and inside it.
@@ -583,6 +887,263 @@ def windows(ok, disk):
             m.expect(rf"\[app {j}\] atexit ran 1 time")
             m.expect(rf"\[job {j}\] done {crt} exited with 7")
             ok(f"a C program built by MSVC ({'/MD' if k == 0 else '/MT'}) runs: printf, memory, strings, qsort, files, atexit")
+    finally:
+        m.stop()
+
+
+def attacks(ok, disk):
+    """Every attack of programs/src/attack.rs ends its own program and nothing else."""
+    sys.path.insert(0, os.path.join(HERE, "tools"))
+    from iron import RING3, WINDOWS
+    for name in ["attack.exe", "winapi.exe"]:
+        host(disk, "put", os.path.join(HERE, "pe", "apps", name), "/apps/" + name)
+    for name in ["bomb.wasm", "deep.wasm"]:
+        host(disk, "put", os.path.join(HERE, "wasm", "apps", name), "/apps/" + name)
+    m = Machine(disk)
+    try:
+        # With KVM the machine has the real processor, and most of Intel's need this.
+        how = m.expect(r"programs: (page tables of their own, with (\d+) KB|this processor keeps)", 180)
+        assert how[2] is None or int(how[2]) < 64, how[0]
+        m.expect("ironmind> ", 180)
+        # What the first leaves in memory, the second must not find.
+        for attack, why in [*RING3, RING3[-1], RING3[-1]]:
+            m.send(f"app attack.exe {attack} --mem 16M --wait; echo over-$((40+2))")
+            out = m.expect(r"([\s\S]*?)over-42\n", 60)[1]
+            assert "REACHED" not in out and re.search(why, out), f"{attack}: {out}"
+        time.sleep(1)  # by now it was cleared while idle, which is another way
+        m.send("app attack.exe old-memory --mem 64M --wait; echo over-$((40+2))")
+        assert "was zero" in m.expect(r"([\s\S]*?)over-42\n", 60)[1]
+        # An honest program that prints an empty text among others is not one of them.
+        m.send("app attack.exe print-nothing --wait; echo over-$((40+2))")
+        assert "exited with 0" in m.expect(r"([\s\S]*?)over-42\n", 60)[1]
+        # More of them than cores, so that every core has one, and the reader shares its core.
+        jobs, places = [], []
+        for _ in range(8):
+            m.send("app attack.exe keep-touching --mem 16M")
+            jobs.append(m.expect(r"job (\d+) runs")[1])
+            places.append(m.expect(r"\bat (\d+)")[1])
+        # Whether it does is chance, so often.
+        m.send(f"for i in $(seq 8); do for at in {' '.join(places)}; do app attack.exe read-other $at --mem 16M --wait; done; done; echo over-$((40+2))")
+        out = m.expect(r"([\s\S]*?)over-42\n", 60)[1]
+        assert "REACHED" not in out and out.count("page fault") >= 64, out[-900:]
+        for job in jobs:
+            m.send(f"kill {job}")
+            m.expect(rf"\[job {job}\] stopped")
+        ok(f"{len(RING3)} attacks from user mode are all contained, and none reads a running neighbour")
+        m.send("for i in $(seq 20); do app attack.exe wild-calls $i --wait; done; echo over-$((40+2))")
+        out = m.expect(r"([\s\S]*?)over-42\n", 120)[1]
+        assert len(re.findall(r"^(done|failed): ", out, re.M)) == 20, out
+        ok("20 programs that make up kernel calls end alone")
+        for attack, why in WINDOWS:
+            m.send(f"app winapi.exe {attack} --mem 16M --wait; echo over-$((40+2))")
+            out = m.expect(r"([\s\S]*?)over-42\n", 60)[1]
+            assert re.search(why, out), f"{attack}: {out}"
+        ok(f"{len(WINDOWS)} Windows programs that ask the kernel for too much end alone")
+        m.send("for i in $(seq 100); do app winapi.exe wild $i --mem 16M --wait; done; echo over-$((40+2))")
+        out = m.expect(r"([\s\S]*?)over-42\n", 200)[1]
+        ends = re.findall(r"^(done|failed): ", out, re.M)
+        assert len(ends) == 100, out[-3000:]
+        ok(f"100 programs that make up calls to Windows functions end alone, {ends.count('done')} of them after all 4000 calls")
+        m.send("app attack.exe many-files --mem 16M --wait; discard; echo over-$((40+2))")
+        out = m.expect(r"([\s\S]*?)over-42\n", 120)[1]
+        assert "refused: more files" in out and "discarded" in out, out[-600:]
+        ok(f"a program that makes files without end is refused after {re.search(r'(\d+) files', out)[1]}, before the kernel's memory runs out")
+        m.send("app winapi.exe flood --mem 32M")
+        job = m.expect(r"job (\d+) runs")[1]
+        m.expect(r"\?{40}") # Arabic letters, which system messages do not show
+        m.send(f"kill {job}")
+        m.expect(rf"\[job {job}\] stopped", 5)
+        ok("a program is stopped in the middle of a call that prints for a long time")
+        # Each app leaves something behind for a list in the kernel. None of it may lie
+        # in the app's memory, which is another's a moment later.
+        m.send("for i in $(seq 20); do app hello --mem 8M --wait; app deep.wasm --mem 8M --wait; app bomb.wasm --mem 8M --wait; done; echo over-$((40+2))")
+        assert len(re.findall(r"^done: (?:hello|deep|bomb)", m.expect(r"([\s\S]*?)over-42\n", 120)[1], re.M)) == 60
+        ok("60 sandboxed apps in a row leave the kernel's memory whole")
+        for _ in range(5):
+            m.send("app attack.exe wait-forever")
+            job = m.expect(r"job (\d+) runs")[1]
+            m.expect("waiting")
+            m.send(f"kill {job}")
+            m.expect(rf"\[job {job}\] stopped", 5)
+            m.send("app attack.exe none --wait")
+            m.expect(r"\[job \d+\] done .*exited with 0") # said once its memory is back
+        m.send("mem")
+        m.expect(r"AI job pool +0 MB used")
+        ok("a program killed inside a kernel call leaves its memory closed and usable")
+    finally:
+        m.stop()
+
+
+def host_seconds(m):
+    """Processor time QEMU has used, seen from this computer: a core that spins
+    without work counts as idle inside IronMind."""
+    for stat in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            with open(stat) as f:
+                name, rest = f.read().split("(", 1)[1].rsplit(")", 1)
+        except OSError:
+            continue  # it ended meanwhile
+        fields = rest.split()
+        if name.startswith("qemu-system") and int(fields[1]) == m.p.pid:
+            return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    raise AssertionError("QEMU is not running")
+
+
+def budgets(ok, disk):
+    """Processor budgets, an idle system, and agents whose shares change."""
+    m = Machine(disk)
+    try:
+        m.expect("ironmind> ", 180)
+        # Freed memory is cleared first, which takes longer beside other tests.
+        for _ in range(12):
+            first, start = host_seconds(m), time.time()
+            time.sleep(5)
+            busy = (host_seconds(m) - first) / (time.time() - start)
+            if busy < 0.5:
+                break
+        assert busy < 0.5, f"an idle system keeps {busy:.1f} cores of this computer busy"
+        ok(f"an idle system uses {busy:.0%} of one core")
+        m.send("run spin --cpu 25%")
+        job = int(m.expect(r"job (\d+) queued")[1])
+
+        def seconds():
+            m.send("ps; echo at-$((1+1))")
+            out = m.expect(r"([\s\S]*?)at-2\n")[1]
+            return float(re.search(rf"^ +{job} +spin .*? (\d+\.\d+)s +25%", out, re.M)[1])
+        first, start = seconds(), time.time()
+        m.send("sleep 6; echo slept-$((1+1))")
+        m.expect("slept-2\n", 30)
+        share = (seconds() - first) / (time.time() - start)
+        assert 0.20 <= share <= 0.30, f"a job with 25% of a core used {share:.0%}"
+        ok(f"a job with a budget of 25% of a core uses {share:.1%}")
+        m.send(f"kill {job}")
+        m.expect(rf"\[job {job}\] stopped")
+        m.send("run bench 384 --cpu 50% --wait")
+        m.expect(r"done: ", 200)
+        m.send("ps")
+        m.expect(r"bench +done .*50%")
+        ok("a parallel job with a budget finishes")
+        for wrong in ("0", "x", "99999%"):
+            m.send(f"run spin --cpu {wrong}")
+            m.expect("--cpu needs a part of one core")
+        ok("wrong budgets are refused")
+    finally:
+        m.stop()
+
+
+def held(ok, disk):
+    """Changes to files wait for a yes, and come all together or not at all."""
+    host(disk, "put", os.path.join(HERE, "pe", "apps", "hello-rust.exe"), "/apps/hello-rust.exe")
+    m = Machine(disk)
+    try:
+        m.expect("ironmind> ", 180)
+        m.send("write /note one")
+        m.send("try 'write /note two; mkdir /d; write /d/x three'")
+        n = int(m.expect(r"3 changes held as (\d+)")[1])
+        m.send("cat /note; ls /")
+        m.expect(r"\none\n")
+        assert "d/" not in m.expect(r"apps/.*\n")[0].split()
+        m.send(f"review {n}")
+        m.expect(r"\+ /d  - -> folder\n\+ /d/x  - -> \d+\n~ /note")
+        m.expect(r"< one\n---\n> two")
+        ok("held changes can be read, and the live files stay as they are")
+        m.send(f"try accept {n}")
+        m.expect("accept: not from inside held changes")
+        m.send("try useradd mallory")
+        m.expect("useradd: this cannot be held")
+        m.send("write /note four")
+        m.send(f"accept {n}")
+        m.expect("/note was changed by somebody else meanwhile; nothing was accepted")
+        m.send("ls /d")
+        m.expect("ls: /d: no such file")
+        m.send(f"discard {n} /note; accept {n}; cat /d/x /note")
+        m.expect(r"accepted 2 changes\nthree\nfour\n")
+        ok("work cannot accept itself, and a file changed meanwhile stops all of it")
+        m.send("app hello-rust.exe --direct")
+        m.expect(r"done hello-rust.exe exited with 0")
+        m.send("cat /rust-hello.txt; review")
+        m.expect("written by a program in user mode")
+        ok("an app changes files at once only if its user says so")
+        # Cut the power around the moment of accepting.
+        random.seed(7)
+        seen = []
+        for cut in range(5):
+            m.send(f"try 'mkdir /many{cut}; for i in $(seq 200); do echo {cut} > /many{cut}/$i; done'")
+            m.expect(r"201 changes held as \d+", 120)
+            m.send("accept")
+            time.sleep(random.random() * 0.08)
+            m.stop()
+            m = Machine(disk)
+            m.expect(r"disk: \d+ MB used", 180)
+            m.expect("ironmind> ", 180)
+            m.send(f"ls /many{cut} | wc -l; cat /many{cut}/* | sort | uniq -c; echo end-{cut}-of")
+            got = m.expect(rf"\n([\s\S]*?)\nend-{cut}-of")[1]
+            assert re.search(rf"(^|\n)\s*200\n\s*200 {cut}$", got) or "no such file" in got and re.search(r"(^|\n)\s*0(\n|$)", got), got
+            seen.append("200" in got)
+        ok(f"a power cut while accepting 200 files leaves all or none (all {sum(seen)}, none {5 - sum(seen)} of 5 times)")
+    finally:
+        m.stop()
+
+
+def desk(ok, disk):
+    """The desktop by keyboard: held changes, windows that share the screen, workspaces, themes."""
+    key = lambda k: (m.monitor(f"sendkey {k} 20"), time.sleep(0.5))
+    m = Machine(disk)
+    try:
+        m.expect("ironmind> ", 180)
+        shows(m, "20-review", "desktop", lambda at: in_front(at, "Terminal"))
+        m.send("write /note one; write /b.rs 'fn main() {}'")
+        m.send("try 'write /note two; write /new three'")
+        m.expect("2 changes held")
+        key("meta_l-r")
+        shows(m, "20-review", "Review", lambda at: in_front(at, "Review"))
+        m.type("a")
+        for _ in range(20):
+            m.send("cat /note /new")
+            if m.expect(r"cat /note /new\n+(?:cat: [^\n]*\n)?(two\nthree|one)")[1] == "two\nthree":
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("not accepted")
+        ok("held changes are read and accepted in the Review window, by keyboard")
+
+        key("meta_l-spc")
+        key("meta_l-ret")
+        key("meta_l-m")
+        for k in ["meta_l-ret", "meta_l-d", "meta_l-a"]:
+            key(k)
+        at = m.screen("21-shared")
+        # No dock: the windows have its place, side by side with a gap.
+        row = {at(x, 790) for x in range(8, 1272, 4)}
+        assert not in_front(at, "Agents") and len(row) > 1, row
+        key("meta_l-equal")
+        key("meta_l-left")
+        m.screen("21-shared-wider")
+        key("caps_lock-2")  # held down, it works as the Windows key
+        at = m.screen("22-second")
+        assert in_front(at, "Terminal") is False and at(ICONS["Files"][0], 788) != ACCENT
+        key("caps_lock-t")
+        key("meta_l-e")
+        m.screen("22-second")
+        key("meta_l-1")
+        ok("windows share the screen, and a second workspace has its own, see screenshots/")
+        m.send("frames")
+        half, most = m.expect(r"frames after input: median ([\d.]+) ms, 99% within ([\d.]+) ms").groups()
+        ok(f"half of all keys show within {half} ms, 99% within {most} ms")
+
+        before = m.screen("21-shared-wider")
+        for name in ["light", "contrast"]:
+            key("meta_l-l")
+            at = m.screen("23-" + name)
+        assert at(1000, 500) == "000000" != before(1000, 500), (at(1000, 500), before(1000, 500))
+        time.sleep(6)  # it is saved every five seconds
+        m.stop()
+        m = Machine(disk)
+        m.expect("ironmind> ", 180)
+        places = [(x, y) for x in range(20, 1280, 60) for y in (45, 420, 780)]
+        same = lambda now: sum(now(*p) == at(*p) for p in places) > len(places) * 0.9
+        shows(m, "24-again", "the same arrangement", same)
+        ok("after a power cut the windows, the workspace and the theme are as before")
     finally:
         m.stop()
 
@@ -787,12 +1348,47 @@ def chat(m, ok):
     m.send("agents 8")
     m.expect(r"\n\(8 agents: \d+ tokens in", 900)
     ok("eight agents share the chat's model and memory")
+    # Agents that join while others work, with shares of their own.
+    m.send("for i in $(seq 12); do agent Count from 1 to 200, one number per line.; done")
+    m.expect(r"agent 19 is at work") # 0 to 7 are the ones before
+    m.send("agent share 9 4; agent pause 11; echo set-$((1+1))")
+    m.expect(r"set-2\n")
+
+    def table():
+        m.send("agents; echo listed-$((1+1))")
+        out = m.expect(r"([\s\S]*?)listed-2\n", 60)[1]
+        return {int(n): (state, int(share), int(tokens)) for n, state, share, tokens in
+                re.findall(r"^ *(\d+) (\w+) +(\d) +(\d+) ", out, re.M)}
+    before = table()
+    time.sleep(6)
+    after = table()
+    got = {n: after[n][2] - before[n][2] for n in after}
+    others = [got[n] for n in got if n > 7 and n not in (9, 11)]
+    assert after[11][0] == "paused" and got[11] <= 1, (before, after)
+    assert after[9][1] == 4 and got[9] > 1.2 * max(others) and min(others) > 0, got
+    ok(f"with 12 agents, one with four shares wrote {got[9]} tokens, the others {min(others)} to {max(others)}, a paused one {got[11]}")
+    m.send("agent resume 11; for i in $(seq 8 19); do agent stop $i; done")
+    m.expect(r"\[agents\] \d+ agents: ", 120)
+    m.send("agent show 9")
+    m.expect(r"\(stopped, \d+ tokens\)")
+    m.send("ask Say hi.")
+    m.expect(r"tokens, [\d.]+ per second", 300)
+    ok("agents stop, and the chat answers again")
+    m.send("agent show 1")
+    answer = m.expect(r"agent show 1\n([\s\S]*?\(done, \d+ tokens\))")[1]
     m.send("kill 1")
     m.expect(r"\[job 1\] stopped")
     m.send("mem")
     m.expect(r"AI job pool +0 MB used")
     m.screen("11-models")
     ok("unloading the model returns all memory")
+    m.send("app winapi.exe /models/test.gguf --mem 600M --wait")
+    m.expect("read the file")
+    ok("a Windows program opens a file that is larger than the kernel's own memory")
+    m.send("agent show 1")
+    again = m.expect(r"agent show 1\n([\s\S]*?\(done, \d+ tokens\))")[1]
+    assert again == answer, (answer, again)
+    ok("an agent's answer is still the same after another program had the model's memory")
 
     m.send("write /models/test.gguf.sha256 " + "0" * 64)
     m.send("chat")
@@ -806,6 +1402,7 @@ def chat_test(ok, model):
     disk = os.path.join(tempfile.mkdtemp(), "chat.img")
     host(disk, "create", os.path.getsize(model) * 3 // 2 >> 20)
     host(disk, "put", model, "/models/test.gguf")
+    host(disk, "put", os.path.join(HERE, "pe", "apps", "winapi.exe"), "/apps/winapi.exe")
     # Pinned to its SHA-256, which IronMind checks while loading.
     pin = os.path.join(os.path.dirname(disk), "pin")
     with open(model, "rb") as f, open(pin, "w") as out:
@@ -852,32 +1449,15 @@ def main():
     model = os.environ.get("MODEL")
     if "chat" in sys.argv:
         return chat_test(ok, model)
-    if "users" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return users(ok, os.path.join(folder, "disk.img"))
-    if "arabic" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return arabic(ok, os.path.join(folder, "disk.img"))
-    if "apps" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return apps(ok, os.path.join(folder, "disk.img"))
-    if "windows" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return windows(ok, os.path.join(folder, "disk.img"))
+    if "fix" in sys.argv:
+        return fix(ok, model)
     if "team" in sys.argv:
         return team(ok, model)
-    if "net" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return network(ok, os.path.join(folder, "disk.img"))
-    if "music" in sys.argv:
-        with tempfile.TemporaryDirectory() as folder:
-            host(os.path.join(folder, "disk.img"), "create", 32)
-            return music(ok, os.path.join(folder, "disk.img"))
+    for name, test in {"users": users, "arabic": arabic, "apps": apps, "windows": windows, "held": held, "desk": desk, "rights": rights, "builds": builds, "attacks": attacks, "budgets": budgets, "net": network, "music": music}.items():
+        if name in sys.argv:
+            with tempfile.TemporaryDirectory() as folder:
+                host(os.path.join(folder, "disk.img"), "create", 32)
+                return test(ok, os.path.join(folder, "disk.img"))
     folder = tempfile.mkdtemp()
     disk, blob = os.path.join(folder, "disk.img"), os.path.join(folder, "big.bin")
     with open(blob, "wb") as f:
@@ -950,8 +1530,14 @@ def main():
         m.expect(rf" {n + 12}  spin +queued")
         m.send(f"kill {n + 11}")
         m.expect(rf"\[job {n + 11}\] stopped")
-        m.send("ps")
-        m.expect(rf" {n + 12}  spin +running")
+        # The report comes just before the kernel starts who waits: `ps` can be faster.
+        for _ in range(10):
+            m.send("ps")
+            if m.expect(rf" {n + 12}  spin +(running|queued)")[1] == "running":
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("the waiting job did not start within 5 s")
         ok("a job that does not fit waits, then starts")
 
         m.send("run spin --mem 900G")
@@ -980,10 +1566,10 @@ def main():
                 m.send(f"cp /big.bin /copy{i % 4}.bin")
             time.sleep(delay)
             m.stop()
-            # big, copy, up to four numbered copies, the model and /etc/users. More
+            # big, copy, up to four numbered copies, the model, /etc/users and the desktop. More
             # would mean that fast input was garbled on the way to the shell.
             count = int(host(disk, "check").split()[0])
-            assert 4 <= count <= 8, host(disk, "ls")
+            assert 4 <= count <= 9, host(disk, "ls")
         ok(f"power cuts while writing damage nothing: {count} files are intact")
 
         blank = os.path.join(folder, "blank.img")

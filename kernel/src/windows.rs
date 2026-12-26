@@ -17,6 +17,7 @@ use crate::sched::{self, Text};
 use crate::win32::{self, File, EXIT_PROCESS, FILES, FUNCTIONS, TEB_TLS_SLOTS};
 use crate::{cpu, log, memory, storage, user};
 use alloc::alloc::{alloc, Layout};
+use alloc::vec::Vec;
 use pe::heap::Blocks;
 
 const PAGE: usize = 4096;
@@ -55,11 +56,14 @@ const TRAINING: u64 = 0x10E;
 /// chat(op, a, b, c): the chat job's program, see `chat::call`.
 const CHAT_CALL: u64 = 0x10F;
 /// Left in the job's arena for laying out the program and, for Windows
-/// programs, the heap's lists: at least this, or a 16th of the budget.
+/// programs, the heap's lists: at least this, or a 16th of the budget, an 8th for
+/// Windows programs.
 const MARGIN: usize = 256 << 10;
+/// What one block on a Windows program's heap costs at most in the lists: a tree's leaf
+/// has room for 11 in 192 bytes, and at least 5. More is for the levels above.
+const BLOCK_NOTE: usize = 64;
 const MIN_HEAP: usize = 64 << 10;
 /// A program's memory is cleared in pieces of this size, on every core.
-const CLEAR: usize = 4 << 20;
 const MAX_PATH: u64 = 1024;
 /// The thread block: 2 pages, like Windows' TEB, with the PEB inside, then a
 /// page for the PEB's process parameters, all zero: MSVC's static C runtime
@@ -80,6 +84,8 @@ pub const CHAT: &[u8] = include_bytes!("../../pe/apps/chat.exe");
 /// The C runtime for Windows programs, see `programs/src/crt.rs`.
 pub const CRT: &[u8] = include_bytes!("../../pe/apps/ucrt.exe");
 const LINE: usize = 128;
+/// Bytes of output between two moments in which others may run.
+const PAUSE_AFTER: usize = 4096;
 
 /// A running program, by task slot.
 pub struct Program {
@@ -91,6 +97,12 @@ pub struct Program {
     heap_size: usize,
     /// The heap's lists, for Windows programs. IronMind programs keep their own.
     pub blocks: Option<Blocks>,
+    /// More blocks than this, used and free, get none: their lists must fit into what
+    /// the layout left, as the kernel cannot run out of memory halfway through a call.
+    pub most_blocks: usize,
+    /// What the program may only read or run: its code and constants. The kernel must
+    /// not write there for it either.
+    sealed: Vec<(usize, usize)>,
     pub teb: usize,
     pub tls_used: u64,
     pub files: [Option<File>; FILES],
@@ -100,6 +112,8 @@ pub struct Program {
     pub command_line_wide: usize,
     line: [u8; LINE],
     len: usize,
+    /// Bytes put out since interrupts were last on.
+    unpaused: usize,
 }
 
 impl Program {
@@ -111,6 +125,42 @@ impl Program {
     pub fn check(&self, at: u64, len: u64) -> bool {
         at.checked_add(len).is_some_and(|e| at as usize >= self.start && e as usize <= self.end)
     }
+    /// Whether [at, at + len) is the program's own and may be written.
+    pub fn check_out(&self, at: u64, len: u64) -> bool {
+        self.check(at, len) && !self.sealed.iter().any(|&(from, to)| (at as usize) < to && (at + len) as usize > from)
+    }
+    /// The next five are the only ways to a program's memory for the functions it calls.
+    /// Each checks the whole range first. What they give is only bytes, which are valid
+    /// whatever the program writes there meanwhile from another core; text is copied
+    /// before it is judged, see `text`.
+    pub fn read<const N: usize>(&self, at: u64) -> Option<[u8; N]> {
+        // SAFETY: the range is the program's, whose memory stays while its call runs.
+        self.check(at, N as u64).then(|| unsafe { (at as *const [u8; N]).read_unaligned() })
+    }
+    pub fn write(&self, at: u64, bytes: &[u8]) -> Option<()> {
+        // SAFETY: as in `read`, and the program may write there. `copy` allows an overlap.
+        self.check_out(at, bytes.len() as u64).then(|| unsafe { core::ptr::copy(bytes.as_ptr(), at as *mut u8, bytes.len()) })
+    }
+    /// No bytes may lie anywhere: Rust programs give an empty text the address 1.
+    pub fn bytes(&self, at: u64, len: u64) -> Option<&'static [u8]> {
+        if len == 0 {
+            return Some(&[]);
+        }
+        // SAFETY: as in `read`.
+        self.check(at, len).then(|| unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) })
+    }
+    pub fn bytes_mut(&self, at: u64, len: u64) -> Option<&'static mut [u8]> {
+        if len == 0 {
+            return Some(&mut []);
+        }
+        // SAFETY: as in `write`. The kernel makes no second reference to what it fills.
+        self.check_out(at, len).then(|| unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len as usize) })
+    }
+    /// Text as it is now: what was checked must not turn into something else.
+    fn text(&self, at: u64, len: u64) -> Option<Vec<u8>> {
+        self.bytes(at, len).map(<[u8]>::to_vec)
+    }
+
     /// Set the error for GetLastError. Returns FALSE, what failed calls return.
     pub fn fail(&mut self, code: u32) -> bool {
         self.last_error = code;
@@ -118,12 +168,17 @@ impl Program {
     }
 }
 
-static PROGRAMS: Global<alloc::vec::Vec<Option<Program>>> = Global::new(alloc::vec::Vec::new());
+static PROGRAMS: Global<Vec<Option<Program>>> = Global::new(Vec::new());
+
+/// The memory each task slot's program has open to it, and its page tables. Not in `PROGRAMS`, whose entry
+/// is out while a call runs: a program can be killed while it waits in one.
+static REGIONS: Global<Vec<(usize, usize, u64)>> = Global::new(Vec::new());
 
 /// One entry per task slot. Call at boot, before any job runs.
 pub fn init(slots: usize) {
     let all = (0..slots).map(|_| None).collect();
     PROGRAMS.with(|p| *p = all);
+    REGIONS.with(|r| *r = alloc::vec![(0, 0, 0); slots]);
 }
 
 /// Run a program as job `id`, `line` being its name and arguments. Returns only
@@ -131,12 +186,12 @@ pub fn init(slots: usize) {
 pub fn run(id: u32, line: &str, file: &[u8]) -> Text {
     let name = line.split_whitespace().next().unwrap_or("program");
     match start(id, name, line, file) {
-        Ok((entry, stack)) => user::enter(entry, stack),
+        Ok((entry, stack, tables)) => user::enter(entry, stack, tables),
         Err(e) => Text::new(format_args!("{name}: {e}")),
     }
 }
 
-fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), alloc::string::String> {
+fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64, u64), alloc::string::String> {
     if !user::available() {
         return Err("this computer's memory layout does not allow user mode".into());
     }
@@ -154,9 +209,11 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
     // From the job's own budget: too large a program fails here, not elsewhere.
     // The heap takes what is left; a smaller one if the arena is broken up.
     let free = memory::current_free();
-    let mut heap = free.saturating_sub(fixed + MARGIN.max(free / 16)) & !(PAGE - 1);
+    let high = memory::current_high();
+    let mut heap = free.saturating_sub(fixed + MARGIN.max(free / if image.native { 16 } else { 8 })) & !(PAGE - 1);
     let (mem, size) = loop {
         let size = fixed + heap;
+        // SAFETY: the size is not zero: it has the code page and the stack.
         let mem = unsafe { alloc(Layout::from_size_align(size, PAGE).map_err(|_| "the program is too large")?) };
         if !mem.is_null() {
             break (mem, size);
@@ -167,8 +224,9 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
         heap = heap / 2 & !(PAGE - 1);
     };
     let base = mem as usize;
+    // SAFETY: just allocated with this size, and nobody else has it yet.
     let region = unsafe { core::slice::from_raw_parts_mut(mem, size) };
-    ai::parallel::for_pieces(region, CLEAR, |_, piece| piece.fill(0));
+    memory::clear(region, high);
     let calls = base + code - PAGE;
     write_calls(&mut region[code - PAGE..code]);
     let kernel = |library: &str, function: &str| {
@@ -181,7 +239,7 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
             c.load(CRT, mem, kernel).map_err(|e| alloc::format!("the C runtime: {e}"))?;
             c.exports(mem)?
         }
-        None => alloc::vec::Vec::new(),
+        None => Vec::new(),
     };
     let resolve = |library: &str, function: &str| {
         if is_crt(library) {
@@ -219,6 +277,29 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
     let n = line.len().min(room.len() - 1);
     room[..n].copy_from_slice(&line.as_bytes()[..n]);
 
+    // As if called: the return address, then 32 bytes of shadow space above it.
+    let stack = (stack_top - 64) & !15;
+    put(region, stack - 8, (calls + 16 * RETURN) as u64);
+
+    // Code cannot be written and data cannot be run. The kernel's own page is code.
+    let mut parts: Vec<(usize, usize, bool, bool)> = image.parts().map(|p| (base + p.at, p.size, p.write, p.execute)).collect();
+    if let Some(c) = &crt {
+        parts.extend(c.parts().map(|p| (base + crt_at + p.at, p.size, p.write, p.execute)));
+    }
+    parts.push((calls, PAGE, false, true));
+    let rights = |page: usize| {
+        let here = parts.iter().filter(|p| p.0 < page + PAGE && p.0 + p.1 > page);
+        let (write, execute) = here.fold((false, false), |(w, x), p| (w || p.2, x || p.3));
+        (write && !execute, execute)
+    };
+    let mut sealed: Vec<(usize, usize)> = Vec::new();
+    for page in (base..base + code).step_by(PAGE).filter(|&p| !rights(p).0) {
+        match sealed.last_mut().filter(|s| s.1 == page) {
+            Some(s) => s.1 += PAGE,
+            None => sealed.push((page, page + PAGE)),
+        }
+    }
+
     let heap_start = base + size - heap;
     let program = Program {
         id,
@@ -228,6 +309,8 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
         heap: heap_start,
         heap_size: heap,
         blocks: (!image.native).then(|| Blocks::new(heap_start, heap)),
+        most_blocks: memory::current_free() / 4 * 3 / BLOCK_NOTE,
+        sealed,
         teb,
         tls_used: 0,
         files: [None; FILES],
@@ -236,15 +319,15 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
         command_line_wide: 0,
         line: [0; LINE],
         len: 0,
+        unpaused: 0,
     };
     let slot = sched::current();
     PROGRAMS.with(|p| p[slot] = Some(program));
-    user::open(base, base + code, base + size)?;
+    REGIONS.with(|r| r[slot] = (base, base + size, 0));
+    let tables = user::open(base, base + code, base + size, &rights)?;
+    REGIONS.with(|r| r[slot].2 = tables);
     sched::set_gs(teb as u64);
-    // As if called: the return address, then 32 bytes of shadow space above it.
-    let stack = (stack_top - 64) & !15;
-    put(region, stack - 8, (calls + 16 * RETURN) as u64);
-    Ok((entry, stack as u64 - 8))
+    Ok((entry, stack as u64 - 8, tables))
 }
 
 /// Where `at` lies in the running program's memory, counted from its start,
@@ -252,6 +335,30 @@ fn start(id: u32, name: &str, line: &str, file: &[u8]) -> Result<(u64, u64), all
 pub fn offset(at: u64) -> Option<u64> {
     let slot = sched::current();
     PROGRAMS.with(|p| p.get(slot)?.as_ref().filter(|p| p.check(at, 1)).map(|p| at - p.start as u64))
+}
+
+/// A program read the processor's clock, which it may not: attacks that listen to
+/// the cache need its precision. It gets the time rounded to about a microsecond and
+/// goes on. Returns false if the instruction was another one.
+pub fn clock(frame: &mut Frame) -> bool {
+    const ROUND: u64 = 4096;
+    if offset(frame.rip).is_none() || offset(frame.rip + 2).is_none() {
+        return false;
+    }
+    cpu::open_programs();
+    // SAFETY: the first and the third byte are the program's, checked above.
+    let code = unsafe { (frame.rip as *const [u8; 3]).read_unaligned() };
+    frame.rip += match code {
+        [0x0F, 0x31, _] => 2, // rdtsc
+        [0x0F, 0x01, 0xF9] => {
+            frame.regs[12] = 0; // rdtscp says which core, too: always the first
+            3
+        }
+        _ => return false,
+    };
+    let now = cpu::tsc() & !(ROUND - 1);
+    (frame.regs[14], frame.regs[11]) = (now & 0xFFFF_FFFF, now >> 32);
+    true
 }
 
 /// The libraries of Microsoft's C runtime, which `CRT` stands in for: the
@@ -302,12 +409,17 @@ fn write_starter(code: &mut [u8], image: u64, callbacks: &[u64], entry: u64) {
 
 /// A call from a program, with interrupts off. Returns the stack to resume.
 pub fn call(frame: &mut Frame) -> usize {
+    cpu::open_programs();
     let slot = sched::current();
     // Out of the table while the call runs: nothing else uses a running
     // program's entry, and the table's lock must not be held while it allocates.
     let Some(mut p) = PROGRAMS.with(|p| p.get_mut(slot).and_then(Option::take)) else {
         return end(frame, slot, None, "called the kernel without being a program");
     };
+    // The last wall: whatever took the kernel's memory, no call may find it empty.
+    if memory::kernel_spare() == 0 {
+        return end(frame, slot, Some(p), "called while the kernel was out of memory");
+    }
     let (rax, rcx, rdx, r8, r9) = (frame.regs[14], frame.regs[12], frame.regs[11], frame.regs[7], frame.regs[6]);
     let result = match rax {
         EXIT_PROCESS | EXIT => {
@@ -318,10 +430,10 @@ pub fn call(frame: &mut Frame) -> usize {
             return sched::switch(frame, false);
         }
         WRITE => {
-            if !p.check(rcx, rdx) {
+            let Some(bytes) = p.bytes(rcx, rdx) else {
                 return end(frame, slot, Some(p), "wrote from an address outside its memory");
-            }
-            for &b in unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx as usize) } {
+            };
+            for &b in bytes {
                 output(&mut p, b);
             }
             0
@@ -332,18 +444,24 @@ pub fn call(frame: &mut Frame) -> usize {
             p.heap as u64
         }
         READ | SAVE => {
-            if rdx > MAX_PATH || !p.check(rcx, rdx) || !p.check(r8, r9) {
-                return end(frame, slot, Some(p), "passed a file call an address outside its memory");
-            }
-            let path = unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx as usize) };
-            let data = unsafe { core::slice::from_raw_parts_mut(r8 as *mut u8, r9 as usize) };
-            file_call(rax == READ, path, data).map_or(u64::MAX, |n| n as u64)
+            const BAD: &str = "passed a file call an address outside its memory";
+            let Some(path) = p.text(rcx, rdx.min(MAX_PATH + 1)).filter(|t| t.len() as u64 <= MAX_PATH) else {
+                return end(frame, slot, Some(p), BAD);
+            };
+            let done = if rax == READ {
+                let Some(data) = p.bytes_mut(r8, r9) else { return end(frame, slot, Some(p), BAD) };
+                read_file(&path, data)
+            } else {
+                let Some(data) = p.bytes(r8, r9) else { return end(frame, slot, Some(p), BAD) };
+                save_file(&path, data)
+            };
+            done.map_or(u64::MAX, |n| n as u64)
         }
         FAIL => {
-            let text = if p.check(rcx, rdx) { unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx.min(96) as usize) } } else { b"(no reason)" };
+            let text = p.text(rcx, rdx.min(96)).unwrap_or_else(|| b"(no reason)".to_vec());
             flush(&mut p);
             PROGRAMS.with(|all| all[slot] = Some(p));
-            sched::fail_current(format_args!("{}", core::str::from_utf8(text).unwrap_or("(not text)")));
+            sched::fail_current(format_args!("{}", core::str::from_utf8(&text).unwrap_or("(not text)")));
             return sched::switch(frame, false);
         }
         CORES => crate::smp::cores() as u64,
@@ -353,7 +471,8 @@ pub fn call(frame: &mut Frame) -> usize {
             if !stacks_fit {
                 return end(frame, slot, Some(p), "gave helpers stacks outside its memory");
             }
-            crate::smp::share_program(rcx, rdx, r8, r9) as u64
+            let tables = REGIONS.with(|r| r[slot].2);
+            crate::smp::share_program(p.id, tables, rcx, rdx, r8, r9) as u64
         }
         WAIT => {
             let why = slow(crate::smp::finish_program);
@@ -369,23 +488,23 @@ pub fn call(frame: &mut Frame) -> usize {
             0
         }
         FINISH => {
-            let text = if p.check(rcx, rdx) { unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx.min(96) as usize) } } else { b"(no result)" };
+            let text = p.text(rcx, rdx.min(96)).unwrap_or_else(|| b"(no result)".to_vec());
             flush(&mut p);
             PROGRAMS.with(|all| all[slot] = Some(p));
-            sched::end_current(Text::new(format_args!("{}", core::str::from_utf8(text).unwrap_or("(not text)"))));
+            sched::end_current(Text::new(format_args!("{}", core::str::from_utf8(&text).unwrap_or("(not text)"))));
             return sched::switch(frame, false);
         }
         ARGS => {
             let at = p.command_line as u64;
-            let len = unsafe { core::slice::from_raw_parts(at as *const u8, LINE_ROOM) }.iter().position(|&b| b == 0).unwrap_or(0);
+            let len = p.bytes(at, LINE_ROOM as u64).and_then(|l| l.iter().position(|&b| b == 0)).unwrap_or(0);
             frame.regs[11] = len as u64;
             at
         }
         SCORE => {
-            if rdx > 128 || !p.check(rcx, rdx) {
+            let Some(text) = p.text(rcx, rdx.min(129)).filter(|t| t.len() <= 128) else {
                 return end(frame, slot, Some(p), "passed a score from outside its memory");
-            }
-            let text = core::str::from_utf8(unsafe { core::slice::from_raw_parts(rcx as *const u8, rdx as usize) }).unwrap_or("?\t?");
+            };
+            let text = core::str::from_utf8(&text).unwrap_or("?\t?");
             let (name, unit) = text.split_once('\t').unwrap_or((text, ""));
             crate::jobs::show_score(p.id, ui::Score { security: r9 != 0, name: intern(name), unit: intern(unit), milli: r8 });
             0
@@ -394,13 +513,13 @@ pub fn call(frame: &mut Frame) -> usize {
             if rdx != size_of::<ui::Training>() as u64 || !p.check(rcx, rdx) {
                 return end(frame, slot, Some(p), "passed a training view from outside its memory");
             }
-            // Every field is a number, so any bytes make a valid view.
+            // SAFETY: the range is the program's, and every field is a number, so any bytes make a valid view.
             let view = unsafe { (rcx as *const ui::Training).read_unaligned() };
             crate::jobs::show_training(p.id, view);
             0
         }
         CHAT_CALL => {
-            let memory = |at: u64, len: u64| p.check(at, len);
+            let memory = |at: u64, len: u64, out: bool| if out { p.check_out(at, len) } else { p.check(at, len) };
             let result = crate::chat::call(p.id, rcx, rdx, r8, r9, &memory, &|f| slow(f));
             match result {
                 Ok(r) => r,
@@ -432,22 +551,22 @@ pub fn slow<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-fn file_call(read: bool, path: &[u8], data: &mut [u8]) -> Result<usize, &'static str> {
+fn read_file(path: &[u8], data: &mut [u8]) -> Result<usize, &'static str> {
+    let path = core::str::from_utf8(path).map_err(|_| "not a path")?;
+    // Straight to where it belongs: the kernel may have less memory than the program.
+    slow(|| storage::read_into(path, data))
+}
+
+fn save_file(path: &[u8], data: &[u8]) -> Result<usize, &'static str> {
     let path = core::str::from_utf8(path).map_err(|_| "not a path")?;
     slow(|| {
-        if read {
-            let bytes = storage::read(path, data.len())?;
-            data[..bytes.len()].copy_from_slice(&bytes);
-            Ok(bytes.len())
-        } else {
-            // Its folder too, if that is missing.
-            if let Some((folder, _)) = path.rsplit_once('/').filter(|(f, _)| !f.is_empty()) {
-                if storage::is_dir(folder).is_err() {
-                    storage::make_dir(folder)?;
-                }
+        // Its folder too, if that is missing.
+        if let Some((folder, _)) = path.rsplit_once('/').filter(|(f, _)| !f.is_empty()) {
+            if storage::is_dir(folder).is_err() {
+                storage::make_dir(folder)?;
             }
-            storage::write(path, data).map(|()| 0)
         }
+        storage::write(path, data).map(|()| 0)
     })
 }
 
@@ -455,7 +574,7 @@ fn file_call(read: bool, path: &[u8], data: &mut [u8]) -> Result<usize, &'static
 /// name is kept once, and at most `NAMES` of them.
 fn intern(name: &str) -> &'static str {
     const NAMES: usize = 64;
-    static ALL: Global<alloc::vec::Vec<&'static str>> = Global::new(alloc::vec::Vec::new());
+    static ALL: Global<Vec<&'static str>> = Global::new(Vec::new());
     let mut end = name.len().min(40);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -486,6 +605,13 @@ fn end(frame: &mut Frame, slot: usize, p: Option<Program>, why: &str) -> usize {
 
 /// A byte of the program's output, shown a line at a time.
 pub fn output(p: &mut Program, b: u8) {
+    // Calls run with interrupts off. One long text must not keep the core to itself,
+    // nor the program from being stopped.
+    p.unpaused += 1;
+    if p.unpaused == PAUSE_AFTER {
+        p.unpaused = 0;
+        slow(|| ());
+    }
     match b {
         b'\r' => {}
         b'\n' => flush(p),
@@ -501,9 +627,15 @@ pub fn output(p: &mut Program, b: u8) {
 
 fn flush(p: &mut Program) {
     if p.len > 0 {
-        let text = core::str::from_utf8(&p.line[..p.len]).unwrap_or("(not text)");
+        // A full line can end in the middle of a character, which then starts the next.
+        let whole = match core::str::from_utf8(&p.line[..p.len]) {
+            Err(e) if p.len == LINE && e.error_len().is_none() => e.valid_up_to(),
+            _ => p.len,
+        };
+        let text = core::str::from_utf8(&p.line[..whole]).unwrap_or("(not text)");
         log!("[app {}] {text}", p.id);
-        p.len = 0;
+        p.line.copy_within(whole..p.len, 0);
+        p.len -= whole;
     }
 }
 
@@ -511,7 +643,10 @@ fn flush(p: &mut Program) {
 pub fn release(slot: usize) {
     if let Some(mut p) = PROGRAMS.with(|all| all.get_mut(slot).and_then(Option::take)) {
         flush(&mut p);
-        user::close(p.start, p.end);
+    }
+    let (start, end, tables) = REGIONS.with(|r| r.get_mut(slot).map(core::mem::take)).unwrap_or_default();
+    if start != end {
+        user::close(start, end, tables);
     }
 }
 

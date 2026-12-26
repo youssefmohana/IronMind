@@ -2,7 +2,7 @@
 
 [← Back to IronMind](../README.md)
 
-IronMind runs 64-bit Windows console programs (`.exe`) with no Windows underneath. This is an early step: today it runs programs that use three Windows functions. Each new function widens what runs.
+IronMind runs 64-bit Windows console programs (`.exe`) with no Windows underneath. It has 93 functions of `kernel32.dll` and a C runtime of 81 functions, enough for console programs in C from MSVC, with the C runtime in DLLs (`/MD`) or inside the program (`/MT`).
 
 ```
 app hello.exe            # from /apps, like a WebAssembly app
@@ -25,14 +25,22 @@ The system test boots IronMind and runs `hello.exe`. It also runs two broken cop
 
 ## Windows functions
 
-| Library | Function | |
-|---|---|---|
-| kernel32.dll | `GetStdHandle` | standard output and error |
-| kernel32.dll | `WriteFile` | to standard output and error |
-| kernel32.dll | `ExitProcess` | |
+| Part | What works |
+|---|---|
+| Output and files | standard output, `CreateFile`, `ReadFile`, `WriteFile`, `SetFilePointer`, `GetFileSize`, `FindFirstFile`, `DeleteFile` |
+| Memory | the heap (`HeapAlloc` and the rest), `VirtualAlloc`, `VirtualFree` |
+| Threads | thread-local and fiber-local storage, critical sections; one thread per program |
+| Text and time | code pages, `MultiByteToWideChar`, the clock and counters |
+| C runtime | `printf`, memory and strings, `qsort`, files, `atexit`: a user-mode stand-in for ucrtbase, vcruntime140 and msvcrt |
+
+What a program does to files waits for your yes, see [held changes](shell.md#changes-that-wait-for-your-yes).
+
+## Under attack
+
+`python3 test.py attacks` runs programs that misuse these functions: too many small blocks, texts as long as all of memory, texts without an end, a stack pointer of zero, and 100 programs that call them 4,000 times each with made-up arguments. Each must end alone. On 24 December 2026 four of them, and a program that made files without end, first stopped the whole kernel; [the report](security-and-ai-benchmarks.md) has the causes and the fixes.
 
 ## Not yet
 
-- **Programs built with a full C or C++ runtime** (MSVC, MinGW) need thread-local storage and dozens more functions. These come next, a few at a time.
+- **C++ exceptions**, more than one thread, and programs built with MinGW, which have not been tried.
 - **Programs with windows**, such as Word or PowerPoint, need much of Windows itself: its window system, fonts, COM and the Office runtime. The realistic way is to run a real, licensed Windows in a virtual machine under IronMind and show its windows on the desktop. This needs IronMind to become a hypervisor (Intel VT-x and AMD-V), which is a larger project of its own.
-- Reading files, the keyboard, threads and the network from a Windows program.
+- The keyboard and the network from a Windows program.

@@ -8,12 +8,12 @@
 
 use crate::cpu::{self, Global};
 use crate::sched;
-use crate::{chat, console, interrupts, memory, pci, shell, smp, storage, team, users};
+use crate::{agents, chat, console, interrupts, iron, memory, pci, shell, smp, storage, team, users};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use sh::{Facts, Item, Os, Shell};
+use sh::{Changed, Facts, Held, Item, Os, Shell};
 
 pub const SERIAL: usize = 0;
 /// Without a desktop there is no such session.
@@ -21,8 +21,10 @@ pub const WINDOW: usize = if cfg!(feature = "desktop") { 1 } else { usize::MAX }
 /// For other machines of the team. It runs as guest.
 pub const REMOTE: usize = if cfg!(feature = "desktop") { 2 } else { 1 };
 /// What other machines may not do here, even where a guest may.
-const NOT_REMOTE: [&str; 11] =
-    ["su", "passwd", "useradd", "userdel", "format", "reboot", "shutdown", "poweroff", "team", "tell", "dmesg"];
+const NOT_REMOTE: [&str; 12] =
+    ["iron", "su", "passwd", "useradd", "userdel", "format", "reboot", "shutdown", "poweroff", "team", "tell", "dmesg"];
+/// What works at once and not through files, so `try` must not pretend to hold it.
+const NOT_HELD: [&str; 10] = ["iron", "su", "passwd", "useradd", "userdel", "format", "team", "tell", "reboot", "shutdown"];
 const OUT: usize = 32 << 10;
 const LINE: usize = 4096;
 const NAME: usize = 256;
@@ -211,7 +213,8 @@ fn tell(n: usize) {
 
 pub extern "C" fn task() -> ! {
     let n = sched::current_session().expect("a session");
-    let mut os = Kernel { n, users: Vec::from([sched::session_user(n)]), switched: true };
+    sched::set_session_held(n, 0);
+    let mut os = Kernel { n, users: Vec::from([sched::session_user(n)]), switched: true, said: Vec::new() };
     LINKS.with(|l| {
         l[n].folder[0] = b'/';
         l[n].folder_len = 1;
@@ -223,6 +226,8 @@ pub extern "C" fn task() -> ! {
         tell(n);
     }
     let mut shell = Shell::new(n == WINDOW);
+    // The last command, for `??`.
+    let mut last = String::new();
     loop {
         if core::mem::take(&mut os.switched) {
             os.take_user(&mut shell);
@@ -244,7 +249,19 @@ pub extern "C" fn task() -> ! {
         }
         shell.width = width;
         shell.set_host(&team::name().unwrap_or_else(|| "ironmind".into()));
-        let go = shell.line(&text, &mut os);
+        let why = text.trim().strip_prefix("??").filter(|_| n != REMOTE && !shell.unfinished()).map(str::trim);
+        let go = match why {
+            Some(more) => {
+                let answer = iron::explain(&mut os, &last, more);
+                os.put(&answer.unwrap_or_else(|e| format!("??: {e}\n")).into_bytes());
+                true
+            }
+            None => {
+                os.said.clear();
+                last.clone_from(&text);
+                shell.line(&text, &mut os)
+            }
+        };
         let back = !go && os.users.len() > 1;
         if back {
             // Leaving `su`: back to who came before, in the same shell.
@@ -270,19 +287,29 @@ pub extern "C" fn task() -> ! {
     }
 }
 
-struct Kernel {
+pub struct Kernel {
     n: usize,
     /// Who the session runs as, last; earlier ones are those `su` came from.
     users: Vec<u16>,
     /// `users` changed during the line.
     switched: bool,
+    /// The end of what the last command printed.
+    said: Vec<u8>,
 }
+
+/// Bytes of it.
+const SAID: usize = 1500;
 
 fn text(e: &str) -> String {
     e.to_string()
 }
 
 impl Kernel {
+    /// The end of what the last command printed, for a question.
+    pub fn said(&self) -> String {
+        String::from_utf8_lossy(&self.said).into_owned()
+    }
+
     /// Make the session and its shell run as the last of `users`.
     fn take_user(&mut self, shell: &mut Shell) {
         let uid = *self.users.last().unwrap_or(&0);
@@ -391,28 +418,30 @@ impl Kernel {
         let line: Vec<&str> = args.iter().map(|a| a.as_str()).filter(|a| *a != "--wait").collect();
         let queued = shell::execute(&line.join(" "))?;
         let id = queued.split(' ').nth(1).and_then(|w| w.parse().ok()).ok_or("the job did not start")?;
+        let started = sched::ticks();
         while sched::is_active(id) {
             if self.interrupted() {
                 let _ = sched::kill(id);
                 return Err("stopped".into());
             }
-            sched::sleep(2);
+            // Most jobs of scripts and agents are short.
+            if sched::ticks() < started + 5 { sched::nap() } else { sched::sleep(2) }
         }
         let state = sched::state(id).name();
         Ok(format!("{state}: {}\n", sched::result(id).as_str()))
     }
 
-    /// Several agents ask the model at once; see `chat::agents`.
-    fn agents(&mut self, n: Option<&String>) -> Result<String, String> {
-        let n = n.and_then(|n| n.parse().ok()).ok_or("usage: agents <1 to 8>")?;
-        chat::agents(n)?;
+    /// `agents <n>` lets several ask the model at once, and measures it.
+    fn agents(&mut self, args: &[String]) -> Result<String, String> {
+        let Some(n) = args.get(1) else { return agents::command(args) };
+        agents::measure(n.parse().map_err(|_| "usage: agents [1 to 32]")?)?;
         let mut stopped = false;
         loop {
             if let Some(done) = chat::agents_done() {
                 return Ok(format!("({})\n", done.as_str()));
             }
             if self.interrupted() && !stopped {
-                chat::stop();
+                agents::stop_all();
                 stopped = true;
             }
             sched::sleep(2);
@@ -430,6 +459,7 @@ impl Kernel {
                 return Ok(String::new());
             }
         }
+        chat::listen(Some(self.n));
         chat::ask(question, false)?;
         let mut at = 0;
         let mut stopped = false;
@@ -450,7 +480,7 @@ impl Kernel {
                 stopped = true;
             }
             if len == 0 {
-                sched::sleep(2);
+                sched::sleep(2); // or until there is more
             }
         }
     }
@@ -494,6 +524,32 @@ impl Os for Kernel {
     fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
         storage::rename(from, to).map_err(text)
     }
+    fn hold(&mut self, name: &str) -> Result<u32, String> {
+        let id = storage::hold(name)?;
+        sched::set_session_held(self.n, id);
+        Ok(id)
+    }
+    fn release(&mut self) {
+        sched::set_session_held(self.n, 0);
+    }
+    fn held(&mut self) -> Result<Vec<Held>, String> {
+        let list = storage::held()?;
+        Ok(list.into_iter().map(|h| Held { id: h.id, name: h.name, owner: users::name(h.owner), changes: h.changes }).collect())
+    }
+    fn changes(&mut self, id: u32) -> Result<Vec<Changed>, String> {
+        let side = |e: Option<fs::Entry>| e.map(|e| Self::item(e, &[]));
+        let list = storage::changes(id)?;
+        Ok(list.into_iter().map(|c| Changed { path: format!("/{}", c.path), before: side(c.before), after: side(c.after) }).collect())
+    }
+    fn read_held(&mut self, id: u32, before: bool, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        storage::read_held(id, before, path, limit).map_err(text)
+    }
+    fn accept(&mut self, id: u32) -> Result<usize, String> {
+        storage::accept(id)
+    }
+    fn discard(&mut self, id: u32, path: Option<&str>) -> Result<(), String> {
+        storage::discard(id, path).map_err(text)
+    }
     fn usage(&mut self) -> Result<(u64, u64), String> {
         storage::usage().map_err(text)
     }
@@ -514,6 +570,8 @@ impl Os for Kernel {
     }
     fn put(&mut self, mut bytes: &[u8]) {
         let n = self.n;
+        self.said.extend_from_slice(&bytes[bytes.len().saturating_sub(SAID)..]);
+        self.said.drain(..self.said.len().saturating_sub(SAID));
         while !bytes.is_empty() {
             let done = LINKS.with(|l| {
                 let link = &mut l[n];
@@ -555,9 +613,15 @@ impl Os for Kernel {
         if self.n == REMOTE && NOT_REMOTE.contains(&args[0].as_str()) {
             return Some(Err("only at the machine itself".into()));
         }
+        if sched::current_held().is_some() && NOT_HELD.contains(&args[0].as_str()) {
+            return Some(Err("this cannot be held, run it without try".into()));
+        }
         Some(match args[0].as_str() {
             "ask" => self.ask(&rest()),
-            "agents" => self.agents(args.get(1)),
+            "agents" => self.agents(args),
+            "agent" => agents::command(args),
+            // The shell put its folder first.
+            "iron" => iron::command(self, args.get(1).map_or("/", |a| a), args.get(2..).unwrap_or(&[])),
             "team" => team::command(&args[1..], self.me() == fs::ROOT),
             "tell" => match args.get(1) {
                 Some(who) if args.len() > 2 => {
@@ -588,6 +652,12 @@ impl Os for Kernel {
                 Some(app) => self.request(&format!("app:{}", app.to_ascii_lowercase())),
                 None => Err("say which app, for example: open music".into()),
             },
+            "theme" => match args.get(1).map(|a| a.as_str()) {
+                Some(name @ ("dark" | "light" | "contrast")) => self.request(&format!("theme:{name}")),
+                _ => Err("usage: theme dark|light|contrast".into()),
+            },
+            #[cfg(feature = "desktop")]
+            "frames" => Ok(crate::desktop::frames()),
             "dmesg" => {
                 let mut out = String::new();
                 let mut at = 0;

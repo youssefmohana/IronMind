@@ -8,3 +8,4 @@ description = "The RustOS shell: command language and commands. no_std, testable
 
 [dependencies]
 libm = "0.2"
+pack = { path = "../pack" }

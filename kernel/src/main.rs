@@ -7,15 +7,19 @@
 
 extern crate alloc;
 
+mod agents;
 mod apps;
+mod build;
 mod chat;
 mod console;
 mod cpu;
+mod guests;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod input;
 mod interrupts;
 mod jobs;
+mod iron;
 mod memory;
 mod net;
 mod nvme;
@@ -45,6 +49,8 @@ fn main() -> Status {
     let screen = find_screen();
     let mut team_file = [0; 256];
     let team_file = read_team_file(&mut team_file);
+    // SAFETY: no service of the firmware is used after this, and nothing that it lent is kept but
+    // the screen.
     let map = unsafe { boot::exit_boot_services(None) };
     cpu::irq_off();
     cpu::set_core(0);
@@ -76,6 +82,11 @@ fn main() -> Status {
         if avx2 { "AVX2" } else { "SSE" },
         cpu::tsc_mhz()
     );
+    match user::exposed() {
+        _ if !user::available() => println!("programs: no user mode on this computer"),
+        Some(kb) => println!("programs: page tables of their own, with {kb} KB of the kernel"),
+        None => println!("programs: this processor keeps them out of the kernel by itself"),
+    }
     if let Err(e) = storage::init() {
         println!("disk: {e}");
     }
@@ -153,6 +164,8 @@ fn find_screen() -> Option<Framebuffer> {
 pub fn fatal(args: core::fmt::Arguments) -> ! {
     cpu::irq_off();
     interrupts::stop_others();
+    // SAFETY: the other cores are stopped and interrupts off, so no one is inside the lock any
+    // more.
     unsafe { CONSOLE.force_unlock() };
     console::reclaim_screen();
     println!("\nKERNEL HALTED: {args}");

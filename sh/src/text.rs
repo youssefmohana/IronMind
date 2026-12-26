@@ -1,5 +1,6 @@
 //! Commands that work with text.
 
+use crate::compare::compare;
 use crate::regex::{class, Regex, GROUPS};
 use crate::run::{Res, Run, MAX_WORDS};
 use crate::say;
@@ -1195,60 +1196,31 @@ pub fn diff(run: &mut Run, args: &[String]) -> Res {
         say!(run, "{a} and {b} differ");
         return Ok(1);
     }
-    let (x, y) = (all_lines(&x), all_lines(&y));
-    // Only the middle needs a comparison.
-    let start = x.iter().zip(&y).take_while(|(a, b)| a == b).count();
-    let end = x[start..].iter().rev().zip(y[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-    let (p, q) = (&x[start..x.len() - end], &y[start..y.len() - end]);
-    if p.len() * q.len() > 16 << 20 {
-        return Err("the files are too different to compare".into());
-    }
-    // Longest common part of p[i..] and q[j..], in lines.
-    let wide = q.len() + 1;
-    let mut table = vec![0u16; (p.len() + 1) * wide];
-    for i in (0..p.len()).rev() {
-        for j in (0..q.len()).rev() {
-            table[i * wide + j] = if p[i] == q[j] {
-                table[(i + 1) * wide + j + 1].saturating_add(1)
-            } else {
-                table[(i + 1) * wide + j].max(table[i * wide + j + 1])
-            };
-        }
-        if i % 64 == 0 {
-            run.check()?;
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    while i < p.len() || j < q.len() {
-        if i < p.len() && j < q.len() && p[i] == q[j] {
-            (i, j) = (i + 1, j + 1);
-            continue;
-        }
-        let (from_i, from_j) = (i, j);
-        while i < p.len() || j < q.len() {
-            if i < p.len() && j < q.len() && p[i] == q[j] {
-                break;
-            }
-            if j == q.len() || i < p.len() && table[(i + 1) * wide + j] >= table[i * wide + j + 1] { i += 1 } else { j += 1 }
-        }
-        let place = |from: usize, to: usize| match to - from {
-            0 => (start + from).to_string(),
-            1 => (start + to).to_string(),
-            _ => format!("{},{}", start + from + 1, start + to),
+    differences(run, &x, &y)
+}
+
+/// Show how two different texts differ.
+pub(crate) fn differences(run: &mut Run, x: &[u8], y: &[u8]) -> Res {
+    let (x, y) = (all_lines(x), all_lines(y));
+    for part in compare(&x, &y, 16 << 20, || run.check())? {
+        let place = |r: &core::ops::Range<usize>| match r.len() {
+            0 => r.start.to_string(),
+            1 => r.end.to_string(),
+            _ => format!("{},{}", r.start + 1, r.end),
         };
-        let kind = match (i > from_i, j > from_j) {
-            (true, true) => 'c',
-            (true, false) => 'd',
+        let kind = match (part.old.is_empty(), part.new.is_empty()) {
+            (false, false) => 'c',
+            (false, true) => 'd',
             _ => 'a',
         };
-        say!(run, "{}", run.tint("36", &format!("{}{kind}{}", place(from_i, i), place(from_j, j))));
-        for l in &p[from_i..i] {
+        say!(run, "{}", run.tint("36", &format!("{}{kind}{}", place(&part.old), place(&part.new))));
+        for l in &x[part.old] {
             say!(run, "{}", run.tint("31", &format!("< {}", String::from_utf8_lossy(l))));
         }
         if kind == 'c' {
             say!(run, "---");
         }
-        for l in &q[from_j..j] {
+        for l in &y[part.new] {
             say!(run, "{}", run.tint("32", &format!("> {}", String::from_utf8_lossy(l))));
         }
     }
@@ -1363,6 +1335,7 @@ fn fast_rotate() -> bool {
     match KNOWN.load(Relaxed) {
         0 => {
             #[allow(unused_unsafe)] // __cpuid became a safe function in newer toolchains
+            // SAFETY: every 64-bit processor has `cpuid`.
             let has = unsafe {
                 use core::arch::x86_64::{__cpuid, __cpuid_count};
                 __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx & 0x108 == 0x108

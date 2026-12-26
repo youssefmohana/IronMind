@@ -53,14 +53,17 @@ const PORT_KEEP: u32 = 0x0E01_C3E0;
 /// Page-aligned, zeroed, and never freed.
 fn pages(count: usize) -> Result<*mut u8, &'static str> {
     let layout = Layout::from_size_align(count * PAGE, PAGE).map_err(|_| "bad size")?;
+    // SAFETY: the size is not zero.
     let p = unsafe { alloc_zeroed(layout) };
     if p.is_null() { Err("not enough memory for USB") } else { Ok(p) }
 }
 
 fn get(at: usize) -> u32 {
+    // SAFETY: called with the controller's registers, or with pages that `pages` gave.
     unsafe { (at as *const u32).read_volatile() }
 }
 fn put(at: usize, v: u32) {
+    // SAFETY: as in `get`.
     unsafe { (at as *mut u32).write_volatile(v) }
 }
 fn put64(at: usize, v: u64) {
@@ -80,6 +83,7 @@ impl Ring {
         let trbs: *mut [u32; 4] = pages(1)?.cast();
         let at = trbs as u64;
         // The last block leads back to the first and flips the cycle bit.
+        // SAFETY: a page holds TRBS blocks.
         unsafe { trbs.add(TRBS - 1).write_volatile([at as u32, (at >> 32) as u32, 0, LINK << 10 | 1 << 1]) };
         Ok(Ring { trbs, index: 0, cycle: 1 })
     }
@@ -88,6 +92,7 @@ impl Ring {
     }
     /// Add a block; the cycle bit is added here. Returns where it went.
     fn push(&mut self, parameter: u64, status: u32, control: u32) -> u64 {
+        // SAFETY: `index` stays below TRBS - 1.
         let at = unsafe { self.trbs.add(self.index) };
         unsafe {
             (&raw mut (*at)[0]).write_volatile(parameter as u32);
@@ -99,6 +104,7 @@ impl Ring {
         }
         self.index += 1;
         if self.index == TRBS - 1 {
+            // SAFETY: the last block of the page.
             let link = unsafe { &raw mut (*self.trbs.add(TRBS - 1))[3] };
             unsafe { link.write_volatile(LINK << 10 | 1 << 1 | self.cycle) };
             self.index = 0;
@@ -145,6 +151,7 @@ struct Xhci {
 }
 
 // Only reached through the USB lock.
+// SAFETY: see above.
 unsafe impl Send for Xhci {}
 
 static USB: Global<Option<Xhci>> = Global::new(None);
@@ -223,13 +230,16 @@ impl Xhci {
             // Memory the controller keeps for itself, listed in slot 0.
             let list: *mut u64 = pages(1)?.cast();
             for i in 0..scratch.min(PAGE / 8) {
+                // SAFETY: `i` is below the 512 entries of a page.
                 unsafe { list.add(i).write(pages(1)? as u64) };
             }
+            // SAFETY: entry 0 of the slots' page.
             unsafe { slots.write(list as u64) };
         }
         let commands = Ring::new()?;
         let events: *mut [u32; 4] = pages(1)?.cast();
         let table: *mut u64 = pages(1)?.cast();
+        // SAFETY: the table's page holds far more.
         unsafe {
             table.write(events as u64);
             table.add(1).write(TRBS as u64);
@@ -269,12 +279,15 @@ impl Xhci {
 
     /// The next event, if the controller has written one.
     fn event(&mut self) -> Option<[u32; 4]> {
+        // SAFETY: `event_index` stays below TRBS. The controller writes a block and then its cycle
+        // bit, so every read is a real one.
         let at = unsafe { self.events.add(self.event_index) };
         let control = unsafe { (&raw const (*at)[3]).read_volatile() };
         if control & 1 != self.event_cycle {
             return None;
         }
         fence(Ordering::SeqCst);
+        // SAFETY: as above.
         let e = unsafe { at.read_volatile() };
         self.event_index += 1;
         if self.event_index == TRBS {
@@ -282,6 +295,7 @@ impl Xhci {
             self.event_cycle ^= 1;
         }
         // Tell the controller how far events were read, and clear its busy bit.
+        // SAFETY: as above.
         let next = unsafe { self.events.add(self.event_index) } as u64;
         put64(self.interrupter + 0x18, next | 1 << 3);
         Some(e)
@@ -348,6 +362,7 @@ impl Xhci {
         let slot = self.command(0, ENABLE_SLOT << 10)?[3] >> 24;
         let input = pages(1)? as usize;
         let device = pages(1)?;
+        // SAFETY: `slot` is a byte, and the page holds 512 entries.
         unsafe { self.slots.add(slot as usize).write(device as u64) };
         let mut ep0 = Ring::new()?;
         // Low, full, high and super speed start with these packet sizes.
@@ -366,6 +381,8 @@ impl Xhci {
         self.command(input as u64, ADDRESS_DEVICE << 10 | slot << 24)?;
 
         let buffer = pages(1)?;
+        // SAFETY: `buffer` is a page, and `n` is 8, 9, or at most PAGE. `control` waits for the
+        // device to be done with it.
         let bytes = |n: usize| unsafe { core::slice::from_raw_parts(buffer, n) };
         self.control(slot, &mut ep0, [0x80, 6, 0x0100, 0, 8], buffer as u64)?;
         let size = bytes(8)[7] as u32;
@@ -385,6 +402,7 @@ impl Xhci {
         }
 
         // One endpoint for each interface, in one command.
+        // SAFETY: `input` is a page that only this function has.
         unsafe { core::ptr::write_bytes(input as *mut u8, 0, PAGE) };
         let mut added = 1u32;
         let mut devices = Vec::new();
@@ -447,6 +465,8 @@ impl Xhci {
             let place = ((e[0] as u64 | (e[1] as u64) << 32).wrapping_sub(d.ring.address()) / 16) as usize;
             if matches!(e[2] >> 24, SUCCESS | SHORT_PACKET) && place < TRBS {
                 let length = d.packet.min(REPORT as u32).saturating_sub(e[2] & 0xFF_FFFF) as usize;
+                // SAFETY: `place` is below TRBS and `length` at most REPORT, and there are TRBS ×
+                // REPORT bytes.
                 let report = unsafe { core::slice::from_raw_parts(d.buffers.add(place * REPORT), length) };
                 d.reports += 1;
                 match d.kind {

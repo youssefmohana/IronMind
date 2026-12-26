@@ -86,16 +86,16 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
     // address and the 32 bytes of shadow space.
     let arg = |p: &Program, i: u64| -> Result<u64, Fault> {
         let at = frame.rsp + 8 * i;
-        p.check(at, 8).then(|| unsafe { (at as *const u64).read_unaligned() }).ok_or("passed arguments outside its memory")
+        p.read(at).map(u64::from_le_bytes).ok_or("passed arguments outside its memory")
     };
     let put32 = |p: &Program, at: u64, v: u32| -> Result<(), Fault> {
         if at == 0 {
             return Ok(());
         }
-        p.check(at, 4).then(|| unsafe { (at as *mut u32).write_unaligned(v) }).ok_or("passed an address outside its memory")
+        p.write(at, &v.to_le_bytes()).ok_or("passed an address outside its memory")
     };
     let put64 = |p: &Program, at: u64, v: u64| -> Result<(), Fault> {
-        p.check(at, 8).then(|| unsafe { (at as *mut u64).write_unaligned(v) }).ok_or("passed an address outside its memory")
+        p.write(at, &v.to_le_bytes()).ok_or("passed an address outside its memory")
     };
     let name = FUNCTIONS.get(n as usize).map_or("", |f| f.1);
     Ok(match name {
@@ -107,10 +107,7 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
         },
         "WriteFile" => {
             let len = r8 & 0xFFFF_FFFF;
-            if !p.check(rdx, len) {
-                return Err("passed WriteFile an address outside its memory");
-            }
-            let bytes = unsafe { core::slice::from_raw_parts(rdx as *const u8, len as usize) };
+            let bytes = p.bytes(rdx, len).ok_or("passed WriteFile an address outside its memory")?;
             let done = match rcx {
                 STDOUT | STDERR => {
                     bytes.iter().for_each(|&b| output(p, b));
@@ -128,7 +125,7 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
         }
         "ReadFile" => {
             let len = r8 & 0xFFFF_FFFF;
-            if !p.check(rdx, len) {
+            if !p.check_out(rdx, len) {
                 return Err("passed ReadFile an address outside its memory");
             }
             let got = match (rcx, file(p, rcx)) {
@@ -136,8 +133,9 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
                 (_, Some(i)) => {
                     let f = p.files[i].as_mut().ok_or("lost a file")?;
                     let n = (len as usize).min(f.len - f.pos.min(f.len));
-                    unsafe { core::ptr::copy_nonoverlapping((f.data + f.pos) as *const u8, rdx as *mut u8, n) };
+                    let (from, n) = (f.data + f.pos, n);
                     f.pos += n;
+                    p.bytes(from as u64, n as u64).and_then(|b| p.write(rdx, b)).ok_or("lost a file")?;
                     Some(n)
                 }
                 _ => None,
@@ -178,7 +176,7 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
             None => p.fail(INVALID_HANDLE) as u64,
         },
         "SetFilePointer" => {
-            let high = if r8 != 0 && p.check(r8, 4) { unsafe { (r8 as *const i32).read_unaligned() } } else { 0 };
+            let high = p.read(r8).map_or(0, i32::from_le_bytes);
             let distance = (high as i64) << 32 | (rdx as u32 as i64);
             let distance = if r8 == 0 { rdx as u32 as i32 as i64 } else { distance };
             match file(p, rcx) {
@@ -239,7 +237,8 @@ pub fn call(p: &mut Program, n: u64, frame: &mut Frame) -> Result<u64, Fault> {
             let old = p.blocks.as_ref().and_then(|b| b.size(r8 as usize));
             match (old, alloc(p, r9 as usize, 16)) {
                 (Some(old), Some(new)) => {
-                    unsafe { core::ptr::copy_nonoverlapping(r8 as *const u8, new as *mut u8, old.min(r9 as usize)) };
+                    let kept = p.bytes(r8, old.min(r9 as usize) as u64).ok_or("lost a block")?;
+                    p.write(new as u64, kept);
                     p.blocks.as_mut().map(|b| b.free(r8 as usize));
                     new as u64
                 }
@@ -303,10 +302,11 @@ impl Program {
     /// The command line as UTF-16, made once on the program's heap.
     pub fn command_line_wide(&mut self) -> Option<usize> {
         if self.command_line_wide == 0 {
+            // SAFETY: the kernel wrote it with its zero into a page that the program cannot write.
             let line = unsafe { core::ffi::CStr::from_ptr(self.command_line as *const core::ffi::c_char) };
-            let units: alloc::vec::Vec<u16> = line.to_string_lossy().encode_utf16().chain([0]).collect();
-            let at = alloc(self, 2 * units.len(), 16)?;
-            unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), at as *mut u16, units.len()) };
+            let units: alloc::vec::Vec<u8> = line.to_string_lossy().encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            let at = alloc(self, units.len(), 16)?;
+            self.write(at as u64, &units)?;
             self.command_line_wide = at;
         }
         Some(self.command_line_wide)
@@ -327,9 +327,10 @@ fn tls_slot(p: &Program, i: usize) -> &'static mut u64 {
 }
 
 fn alloc(p: &mut Program, size: usize, align: usize) -> Option<usize> {
-    let at = p.blocks.as_mut()?.alloc(size, align)?;
+    // `free` never adds to the count, so this holds for good.
+    let at = p.blocks.as_mut().filter(|b| b.count() + 2 <= p.most_blocks)?.alloc(size, align)?;
     let size = p.blocks.as_ref()?.size(at)?;
-    unsafe { core::ptr::write_bytes(at as *mut u8, 0, size) };
+    p.bytes_mut(at as u64, size as u64)?.fill(0);
     Some(at)
 }
 
@@ -344,10 +345,7 @@ fn path_arg(p: &Program, at: u64, wide: bool) -> Option<alloc::string::String> {
     let mut name = alloc::string::String::new();
     for i in 0..260u64 {
         let a = at.checked_add(i * unit)?;
-        if !p.check(a, unit) {
-            return None;
-        }
-        let c = if wide { unsafe { (a as *const u16).read_unaligned() as u32 } } else { unsafe { *(a as *const u8) as u32 } };
+        let c = if wide { u16::from_le_bytes(p.read(a)?) as u32 } else { p.read::<1>(a)?[0] as u32 };
         if c == 0 {
             break;
         }
@@ -370,8 +368,7 @@ fn open(p: &mut Program, path: &str, disposition: u32) -> u64 {
     let Some(i) = p.files.iter().position(Option::is_none) else {
         return p.fail(TOO_MANY_FILES) as u64 | INVALID;
     };
-    let limit = p.blocks.as_ref().map_or(0, |b| b.available());
-    let existing = slow(|| storage::read(path, limit));
+    let existing = slow(|| storage::size(path));
     let keep = match disposition {
         CREATE_NEW if existing.is_ok() => return p.fail(80) as u64 | INVALID, // ERROR_FILE_EXISTS
         OPEN_EXISTING | TRUNCATE_EXISTING if existing.is_err() => return p.fail(FILE_NOT_FOUND) as u64 | INVALID,
@@ -379,12 +376,19 @@ fn open(p: &mut Program, path: &str, disposition: u32) -> u64 {
         CREATE_NEW | CREATE_ALWAYS | TRUNCATE_EXISTING => false,
         _ => return p.fail(INVALID_PARAMETER) as u64 | INVALID,
     };
-    let bytes = if keep { existing.unwrap_or_default() } else { alloc::vec::Vec::new() };
-    let cap = bytes.len().max(PAGE);
+    let len = if keep { existing.unwrap_or(0) as usize } else { 0 };
+    let cap = len.max(PAGE);
     let Some(data) = alloc(p, cap, 16) else { return p.fail(NOT_ENOUGH_MEMORY) as u64 | INVALID };
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), data as *mut u8, bytes.len()) };
+    if len > 0 {
+        // Straight into the program's memory: the kernel may have less than the file takes.
+        let read = p.bytes_mut(data as u64, len as u64).map(|into| slow(|| storage::read_into(path, into)));
+        if read != Some(Ok(len)) {
+            p.blocks.as_mut().map(|b| b.free(data));
+            return p.fail(FILE_NOT_FOUND) as u64 | INVALID;
+        }
+    }
     let path = crate::sched::Text::new(format_args!("{path}"));
-    p.files[i] = Some(File { path, data, cap, len: bytes.len(), pos: 0, changed: !keep });
+    p.files[i] = Some(File { path, data, cap, len, pos: 0, changed: !keep });
     FIRST_FILE + 4 * i as u64
 }
 
@@ -394,11 +398,11 @@ fn write_file(p: &mut Program, i: usize, bytes: &[u8]) -> bool {
     if end > f.cap {
         let cap = end.max(2 * f.cap);
         let Some(data) = alloc(p, cap, 16) else { return p.fail(NOT_ENOUGH_MEMORY) };
-        unsafe { core::ptr::copy_nonoverlapping(f.data as *const u8, data as *mut u8, f.len) };
+        p.bytes(f.data as u64, f.len as u64).and_then(|old| p.write(data as u64, old));
         p.blocks.as_mut().map(|b| b.free(f.data));
         (f.data, f.cap) = (data, cap);
     }
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), (f.data + f.pos) as *mut u8, bytes.len()) };
+    p.write((f.data + f.pos) as u64, bytes);
     f.pos = end;
     f.len = f.len.max(end);
     f.changed = true;
@@ -409,7 +413,7 @@ fn write_file(p: &mut Program, i: usize, bytes: &[u8]) -> bool {
 fn save(p: &mut Program, i: usize) -> bool {
     let Some(mut f) = p.files[i] else { return false };
     if f.changed {
-        let data = unsafe { core::slice::from_raw_parts(f.data as *const u8, f.len) };
+        let Some(data) = p.bytes(f.data as u64, f.len as u64) else { return false };
         if slow(|| storage::write(f.path.as_str(), data)).is_err() {
             return p.fail(5); // ERROR_ACCESS_DENIED
         }

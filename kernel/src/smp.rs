@@ -72,18 +72,22 @@ pub fn start(page: Option<usize>) -> u32 {
     let Some(page) = page else { return 0 };
     let (cr0, cr3, cr4): (u64, u64, u64);
     let mut gdt = [0u8; 10];
+    // SAFETY: only reads this core's settings; the last goes into ten bytes, as the processor
+    // wants.
     unsafe {
         asm!("mov {}, cr0", "mov {}, cr3", "mov {}, cr4", out(reg) cr0, out(reg) cr3, out(reg) cr4);
         asm!("sgdt [{}]", in(reg) &mut gdt);
     }
-    let efer = unsafe { cpu::rdmsr(0xC000_0080) };
+    let efer = cpu::efer();
     // The 16-bit code below can only load 32-bit addresses.
     if cr3 >> 32 != 0 || gdt[6..] != [0; 4] {
         return 0;
     }
+    // SAFETY: 4096 is a power of two and STACK a multiple of it.
     let layout = unsafe { Layout::from_size_align_unchecked(STACK, 4096) };
     // One for each core there could be. Those that no core takes are freed below.
     for end in &STACKS {
+        // SAFETY: the size is not zero.
         let stack = unsafe { alloc(layout) };
         if stack.is_null() {
             return 0;
@@ -123,6 +127,8 @@ pub fn start(page: Option<usize>) -> u32 {
     code[GDT as usize..GDT as usize + 6].copy_from_slice(&gdt[..6]);
     code[FAR as usize..FAR as usize + 4].copy_from_slice(&((page + LONG) as u32).to_le_bytes());
     code[FAR as usize + 4..FAR as usize + 6].copy_from_slice(&interrupts::segments().0.to_le_bytes());
+    // SAFETY: `find_page` took this page from the firmware's list of free memory, and it holds 4096
+    // bytes.
     unsafe { core::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len()) };
 
     let pause = |us| {
@@ -151,6 +157,8 @@ pub fn start(page: Option<usize>) -> u32 {
     // Late ones see that the list is closed.
     let taken = HELPERS.fetch_add(MAX_HELPERS as u32, SeqCst) as usize;
     for end in STACKS.iter().skip(taken) {
+        // SAFETY: allocated above with this layout. The list is closed, so no core will take this
+        // one.
         unsafe { dealloc((end.load(SeqCst) - STACK) as *mut u8, layout) };
     }
     let count = seen.min(MAX_HELPERS as u32);
@@ -244,11 +252,14 @@ pub fn abandon(task: usize) {
 
 /// A program's shared work: each helper that joins runs `entry(argument)` in
 /// ring 3 on its own stack, and the program hands out the parts itself.
-static VISIT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static VISIT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static VISIT_JOB: AtomicU32 = AtomicU32::new(0);
 /// Why a visit ended badly, for the owner: 0, or `FAULT + vector`, or `CALLED`,
 /// `TOO_LONG`, `STOPPED`.
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static ABORT: AtomicBool = AtomicBool::new(false);
+/// The task, plus 1, whose helpers must come back because its job was killed, or 0.
+static STOP: AtomicUsize = AtomicUsize::new(0);
 static VISIT_START: [AtomicU64; MAX_HELPERS + 1] = [const { AtomicU64::new(0) }; MAX_HELPERS + 1];
 pub const DONE: u64 = 1;
 pub const FAULT: u64 = 0x100;
@@ -262,16 +273,20 @@ const VISIT_US: u64 = 10_000_000;
 /// Open shared work for the current task's program, `stack` bytes of stack per
 /// core starting at `stacks`, core n's at the top of the nth. False if another
 /// task shares work now: then the program does all of it itself.
-pub fn share_program(entry: u64, argument: u64, stacks: u64, stack: u64) -> bool {
+pub fn share_program(job: u32, tables: u64, entry: u64, argument: u64, stacks: u64, stack: u64) -> bool {
     let me = sched::current() + 1;
     if STARTED.load(SeqCst) == 0 || OWNER.compare_exchange(0, me, SeqCst, SeqCst).is_err() {
         return false;
     }
-    for (slot, v) in VISIT.iter().zip([entry, argument, stacks, stack]) {
+    for (slot, v) in VISIT.iter().zip([entry, argument, stacks, stack, tables]) {
         slot.store(v, SeqCst);
     }
+    VISIT_JOB.store(job, SeqCst);
+    STOP.store(0, SeqCst);
     FAILED.store(0, SeqCst);
     let work: Work<'static> = &visit_part;
+    // SAFETY: a reference to a trait object is two words, which only `help` puts together again.
+    // `visit_part` is a function, so it lives for ever.
     let raw: [usize; 2] = unsafe { core::mem::transmute(work) };
     WORK[0].store(raw[0], SeqCst);
     WORK[1].store(raw[1], SeqCst);
@@ -298,19 +313,30 @@ pub fn finish_program() -> u64 {
 
 fn visit_part(_: usize) {
     let core = cpu::core();
-    let [entry, argument, stacks, stack] = VISIT.each_ref().map(|v| v.load(SeqCst));
+    let [entry, argument, stacks, stack, tables] = VISIT.each_ref().map(|v| v.load(SeqCst));
     let top = stacks + (core as u64 + 1) * stack;
     VISIT_START[core].store(cpu::tsc(), SeqCst);
     // As if called: 32 bytes of shadow space and a return address.
-    let why = user::visit(entry, argument, top - 40);
+    let why = user::visit(VISIT_JOB.load(SeqCst), tables, entry, argument, top - 40);
     if why != DONE {
         let _ = FAILED.compare_exchange(0, why, SeqCst, SeqCst);
     }
 }
 
+/// End the visits to `task`'s program at the helpers' next tick.
+pub fn stop_visits(task: usize) {
+    STOP.store(task + 1, SeqCst);
+}
+
+/// The job whose program this core visits.
+pub fn visited() -> u32 {
+    VISIT_JOB.load(Relaxed)
+}
+
 /// For a tick or other interrupt on a core on a visit: whether to end it now.
 pub fn visit_over() -> Option<u64> {
-    if ABORT.load(SeqCst) {
+    let owner = OWNER.load(SeqCst);
+    if ABORT.load(SeqCst) || owner != 0 && owner == STOP.load(SeqCst) {
         return Some(STOPPED);
     }
     (cpu::micros_since(VISIT_START[cpu::core()].load(SeqCst)) > VISIT_US).then_some(TOO_LONG)
@@ -342,23 +368,29 @@ extern "win64" fn helper(core: u32) -> ! {
             // was announced before it closed.
             ACTIVE.fetch_add(1, SeqCst);
             if OPEN.load(SeqCst) == open {
+                // The work may be on a program's memory, as when a model is read into it.
+                cpu::open_programs();
                 help(open);
                 done = open;
             }
             ACTIVE.fetch_sub(1, SeqCst);
             idle_since = cpu::tsc();
-        } else if cpu::micros_since(idle_since) > SPIN_US {
+        } else if cpu::micros_since(idle_since) > SPIN_US && !crate::memory::clear_one() {
+            // A guard left up would slow the thread that shares this core.
+            crate::user::kernel_runs_next();
             ASLEEP.fetch_or(1 << core, SeqCst);
             // Work that is opened from here on sends a wake-up, which stays
             // pending until interrupts are on.
             if matches!(OPEN.load(SeqCst), n if n == 0 || n == done) {
+                // SAFETY: the core sleeps until an interrupt; all it holds is kept by the handlers.
                 unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
             }
+            // `idle_since` stays: a mere tick must not make an idle core spin again.
             ASLEEP.fetch_and(!(1 << core), SeqCst);
-            idle_since = cpu::tsc();
         } else {
             // A tick that came meanwhile may switch to a task here: `sti` lets
             // interrupts in only after the next instruction.
+            // SAFETY: as above.
             unsafe { asm!("sti", "nop", "cli", options(nostack)) };
             spin_loop();
         }

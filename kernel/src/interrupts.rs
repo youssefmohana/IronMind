@@ -1,6 +1,6 @@
 //! Interrupt table and timer.
 
-use crate::cpu::{self, inb, outb, rdmsr, wrmsr, Global, MAX_CORES};
+use crate::cpu::{self, inb, outb, rdmsr, wrmsr, MAX_CORES};
 #[cfg(feature = "desktop")]
 use crate::desktop;
 use crate::{input, sched, user};
@@ -35,9 +35,15 @@ pub struct Frame {
 // One 16-byte stub per vector. Each leaves (vector, error code) on the stack.
 // The CPU pushes an error code itself for some exceptions, the others push zero.
 // `interrupt` returns the stack pointer of the task to resume.
+//
+// Programs run on page tables of their own, with nothing of the kernel in them but
+// this section and `user::Shared`. An interrupt from ring 3 lands on the core's
+// `user::Gate`. There the tables change, and what the CPU pushed moves to the
+// kernel stack of the task. Leaving goes the same way back.
 global_asm!(
     r#"
-.balign 16
+.section .entry,"xr"
+.balign 4096
 .globl interrupt_stubs
 interrupt_stubs:
 .macro STUB n
@@ -54,6 +60,43 @@ interrupt_stubs:
 .endr
 
 interrupt_common:
+    test byte ptr [rsp + 24], 3
+    jnz 4f
+    # A non-maskable interrupt can come while the tables are still a program's.
+    cmp qword ptr [rsp], 2
+    jne 5f
+    push rax
+    mov rax, [rip + {shared} + {tables}]
+    test rax, rax
+    jz 3f
+    mov cr3, rax
+3:
+    pop rax
+    jmp 5f
+4:
+    push rax
+    push rcx
+    mov rax, [rip + {shared} + {tables}]
+    test rax, rax
+    jz 3f
+    mov cr3, rax
+3:
+    # Seven words from the CPU and the stub, and two from here, below `Gate::kernel`.
+    mov rax, rsp
+    mov rsp, [rax + 72]
+    push qword ptr [rax + 64]
+    push qword ptr [rax + 56]
+    push qword ptr [rax + 48]
+    push qword ptr [rax + 40]
+    push qword ptr [rax + 32]
+    push qword ptr [rax + 24]
+    push qword ptr [rax + 16]
+    mov rcx, [rax]
+    push qword ptr [rax + 8]
+    mov qword ptr [rax], 0
+    mov qword ptr [rax + 8], 0
+    pop rax
+5:
     push rax
     push rbx
     push rcx
@@ -69,7 +112,21 @@ interrupt_common:
     push r13
     push r14
     push r15
-    cld
+    # Interrupts stay off. Clears the direction flag, and the one that lets the
+    # kernel into programs' memory, which programs can set.
+    push 2
+    popfq
+    # From ring 3: branches there must not steer the kernel's, see `user::GUARDS`.
+    # No jump through memory or a register comes before this.
+    test byte ptr [rsp + 144], 3
+    jz 6f
+    cmp dword ptr [rip + {guards}], 0
+    je 6f
+    mov ecx, 0x48
+    mov eax, 1
+    xor edx, edx
+    wrmsr
+6:
     mov rcx, rsp
     sub rsp, 32
     call {handler}
@@ -78,7 +135,18 @@ interrupt_common:
     # now may another core run it. The frame is 16-byte aligned.
     sub rsp, 32
     call {switched}
+    # This core's gate, where the vector was.
+    mov [rsp + 152], rax
     add rsp, 32
+    test byte ptr [rsp + 144], 3
+    jz 6f
+    cmp dword ptr [rip + {guards}], 0
+    je 6f
+    mov ecx, 0x48
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+6:
     pop r15
     pop r14
     pop r13
@@ -94,15 +162,88 @@ interrupt_common:
     pop rcx
     pop rbx
     pop rax
+    test byte ptr [rsp + 24], 3
+    jnz rustos_leave
     add rsp, 16
     iretq
+
+# To ring 3. On the stack: this core's gate, a free word, and what `iretq` takes.
+.globl rustos_leave
+rustos_leave:
+    mov [rsp + 8], rax
+    mov rax, [rsp]
+    push rcx
+    mov rcx, [rsp + 24]
+    mov [rax - 40], rcx
+    mov rcx, [rsp + 32]
+    mov [rax - 32], rcx
+    mov rcx, [rsp + 40]
+    mov [rax - 24], rcx
+    mov rcx, [rsp + 48]
+    mov [rax - 16], rcx
+    mov rcx, [rsp + 56]
+    mov [rax - 8], rcx
+    mov rcx, [rsp + 16]
+    mov [rax - 48], rcx
+    pop rcx
+    mov [rax - 56], rcx
+    lea rsp, [rax - 56]
+    mov rcx, [rax + 8]
+    test rcx, rcx
+    jz 3f
+    mov cr3, rcx
+3:
+    # Leave nothing of the kernel's in the processor's buffers.
+    verw word ptr [rax + 16]
+    pop rcx
+    pop rax
+    iretq
+.balign 4096
+.globl rustos_entry_end
+rustos_entry_end:
+.text
 "#,
     handler = sym interrupt,
     switched = sym sched::switched,
+    shared = sym user::SHARED,
+    tables = const core::mem::offset_of!(user::Shared, tables),
+    guards = sym user::GUARDS,
 );
 
 extern "C" {
     fn interrupt_stubs();
+}
+
+/// While somebody waits, the first core looks for keys and packets this many times
+/// in each tick. Otherwise once: each look leaves a virtual machine a few times.
+const PARTS: u32 = 10;
+/// How long after a key or mouse move the next one is likely. Longer slows what a
+/// command starts: every core of a large job waits for this one.
+const TYPING_MS: u64 = 500;
+static HURRY_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Parts of this tick that are over, and whether ticks have parts now.
+static PART: AtomicU32 = AtomicU32::new(0);
+static HURRYING: AtomicBool = AtomicBool::new(false);
+
+/// Look for keys and packets each millisecond for a while.
+pub fn hurry(ms: u64) {
+    HURRY_UNTIL.fetch_max(cpu::uptime_ms() + ms, Ordering::Relaxed);
+}
+
+/// Count this timer interrupt. Whether it completes a tick.
+fn part_of_tick() -> bool {
+    let hurrying = HURRYING.load(Ordering::Relaxed);
+    if hurrying && PART.fetch_add(1, Ordering::Relaxed) + 1 < PARTS {
+        return false;
+    }
+    PART.store(0, Ordering::Relaxed);
+    let hurry = cpu::uptime_ms() < HURRY_UNTIL.load(Ordering::Relaxed);
+    if hurry != hurrying {
+        HURRYING.store(hurry, Ordering::Relaxed);
+        let count = TIMER_COUNT.load(Ordering::Relaxed);
+        apic_write(0x380, if hurry { (count / PARTS).max(1) } else { count });
+    }
+    true
 }
 
 extern "win64" fn interrupt(frame: &mut Frame) -> usize {
@@ -112,14 +253,21 @@ extern "win64" fn interrupt(frame: &mut Frame) -> usize {
     match frame.vector {
         TIMER => {
             apic_write(0xB0, 0);
-            if cpu::core() == 0 {
-                input::poll();
-                #[cfg(feature = "desktop")]
-                if desktop::due() {
-                    sched::wake(sched::DESKTOP);
-                }
+            if cpu::core() != 0 {
+                return sched::switch(frame, true);
             }
-            sched::switch(frame, true)
+            let tick = part_of_tick();
+            if input::poll() {
+                hurry(TYPING_MS);
+            }
+            #[allow(unused_mut)]
+            let mut woke = sched::wake_nappers();
+            #[cfg(feature = "desktop")]
+            if desktop::due() {
+                sched::wake(sched::DESKTOP);
+                woke = true;
+            }
+            if tick || woke { sched::switch(frame, tick) } else { frame as *mut Frame as usize }
         }
         YIELD => sched::switch(frame, false),
         RESCHEDULE => {
@@ -154,6 +302,9 @@ fn visit_interrupt(frame: &mut Frame) -> usize {
             if v == FLUSH {
                 serve_flush();
             }
+            if v == TIMER {
+                sched::charge(smp::visited());
+            }
             if v != SPURIOUS {
                 apic_write(0xB0, 0);
             }
@@ -167,6 +318,9 @@ fn visit_interrupt(frame: &mut Frame) -> usize {
 }
 
 fn exception(frame: &mut Frame) -> usize {
+    if frame.vector == 13 && frame.cs & 3 == 3 && crate::windows::clock(frame) {
+        return frame as *mut Frame as usize;
+    }
     let name = match frame.vector {
         0 => "divide error",
         6 => "invalid instruction",
@@ -177,6 +331,7 @@ fn exception(frame: &mut Frame) -> usize {
     };
     // A fault while interrupts were off happened inside the kernel itself.
     let address: u64;
+    // SAFETY: only reads which address a page fault was about.
     unsafe { asm!("mov {}, cr2", out(reg) address) };
     if frame.cs & 3 == 3 || frame.rflags & 0x200 != 0 && sched::job_at_fault() {
         // For a page fault, also the address it reached for and whether it wrote.
@@ -198,12 +353,14 @@ fn exception(frame: &mut Frame) -> usize {
 }
 
 pub fn yield_now() {
+    // SAFETY: the kernel's own gate for this: `sched::switch` saves and restores everything.
     unsafe { asm!("int 33") }
 }
 
 /// Code and stack segment selectors in use.
 pub fn segments() -> (u16, u16) {
     let (cs, ss): (u16, u16);
+    // SAFETY: only reads two registers.
     unsafe { asm!("mov {0:x}, cs", "mov {1:x}, ss", out(reg) cs, out(reg) ss) };
     (cs, ss)
 }
@@ -216,11 +373,12 @@ struct TablePointer {
 
 /// Where the table is, for the other cores.
 static IDT_AT: AtomicUsize = AtomicUsize::new(0);
-static IDT: Global<[[u64; 2]; 256]> = Global::new([[0; 2]; 256]);
 
 pub fn init() {
     let cs = segments().0 as u64;
-    IDT.with(|idt| {
+    // SAFETY: only this core runs, and it does not use the table yet.
+    let idt = unsafe { &mut (*user::SHARED.0.get()).idt };
+    {
         for (v, entry) in idt.iter_mut().enumerate() {
             let at = interrupt_stubs as *const () as u64 + 16 * v.min(UNEXPECTED) as u64;
             // Present 64-bit interrupt gate; programs in ring 3 may call only the kernel's.
@@ -229,7 +387,7 @@ pub fn init() {
             entry[1] = at >> 32;
         }
         IDT_AT.store(idt.as_ptr() as usize, Ordering::Relaxed);
-    });
+    }
     load_table();
     // Silence the legacy interrupt controllers. The local APIC drives the timer.
     outb(0x21, 0xFF);
@@ -239,6 +397,7 @@ pub fn init() {
 
 fn load_table() {
     let ptr = TablePointer { limit: 4095, base: IDT_AT.load(Ordering::Relaxed) as u64 };
+    // SAFETY: `init` filled the table, which lies in a static, before any core loads it.
     unsafe { asm!("lidt [{}]", in(reg) &ptr) };
 }
 
@@ -246,6 +405,7 @@ fn load_table() {
 pub fn init_helper(core: usize) {
     load_table();
     let mode = (X2APIC.load(Ordering::Relaxed) as u64) << 10 | 1 << 11;
+    // SAFETY: turns on this core's own interrupt controller, in the mode that the first core uses.
     unsafe { wrmsr(0x1B, rdmsr(0x1B) | mode) };
     apic_write(0xF0, 0x100 | SPURIOUS as u32);
     apic_write(0x80, 0);
@@ -285,6 +445,8 @@ fn send_to(core: usize, command: u32) {
     cpu::without_irqs(|| {
         wait_sent();
         if X2APIC.load(Ordering::Relaxed) {
+            // SAFETY: the controller is in the mode with registers like this one. It sends a
+            // message to a core.
             unsafe { wrmsr(0x830, (id as u64) << 32 | command as u64) };
         } else {
             apic_write(0x310, id << 24);
@@ -359,6 +521,7 @@ static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
 
 fn apic_id() -> u32 {
     if X2APIC.load(Ordering::Relaxed) {
+        // SAFETY: the controller is in the mode with registers like this one. It only reads.
         unsafe { rdmsr(0x802) as u32 }
     } else {
         apic_read(0x20) >> 24
@@ -366,6 +529,8 @@ fn apic_id() -> u32 {
 }
 
 fn apic_write(reg: u32, v: u32) {
+    // SAFETY: both ways lead to this core's own controller: its registers, or the page that
+    // `start_timer` got from the processor. The kernel's tables map it.
     unsafe {
         if X2APIC.load(Ordering::Relaxed) {
             wrmsr(0x800 + (reg >> 4), v as u64);
@@ -376,6 +541,7 @@ fn apic_write(reg: u32, v: u32) {
 }
 
 fn apic_read(reg: u32) -> u32 {
+    // SAFETY: as in `apic_write`.
     unsafe {
         if X2APIC.load(Ordering::Relaxed) {
             rdmsr(0x800 + (reg >> 4)) as u32
@@ -386,7 +552,9 @@ fn apic_read(reg: u32) -> u32 {
 }
 
 fn start_timer() {
+    // SAFETY: every 64-bit processor has this register, with where its interrupt controller is.
     let base = unsafe { rdmsr(0x1B) } | 1 << 11;
+    // SAFETY: writes back what was read, with the controller on.
     unsafe { wrmsr(0x1B, base) };
     X2APIC.store(base >> 10 & 1 == 1, Ordering::Relaxed);
     APIC_BASE.store((base & 0xF_FFFF_F000) as usize, Ordering::Relaxed);

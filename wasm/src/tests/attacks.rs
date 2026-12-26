@@ -80,15 +80,15 @@ fn one_write_cannot_flood_the_output() {
     i32_const(32, &mut body);
     body.extend([0x28, 2, 0, 0x10, 1]); // exit with the count written
     let (result, text) = run_app(&app(&[WRITE, EXIT], &data, &body), CAP);
-    assert_eq!(result, Ok(MAX_WRITE as i32), "a short write, as POSIX allows");
-    assert_eq!(text.len(), MAX_WRITE);
+    assert_eq!(result, Ok(crate::calls::MAX_WRITE as i32), "a short write, as POSIX allows");
+    assert_eq!(text.len(), crate::calls::MAX_WRITE);
 }
 
 #[test]
 fn host_calls_never_write_past_memory() {
     // The arguments' text would start 2 bytes before the end of memory.
     let wasm = app(&[("args_get", 2, 1), EXIT], &[], &call_and_exit(0, &[0, 65534], 1));
-    assert_eq!(run_app(&wasm, CAP).0, Ok(FAULT));
+    assert_eq!(run_app(&wasm, CAP).0, Ok(Fault::Pointer as i32));
 }
 
 #[test]

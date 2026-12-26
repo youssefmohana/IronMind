@@ -15,25 +15,31 @@
 <p align="center">
 <img src="https://img.shields.io/badge/version-0.6-F47B3C?style=flat-square" alt="Version 0.6">
 <img src="https://img.shields.io/badge/kernel-own%2C%20in%20Rust-F47B3C?style=flat-square" alt="Kernel: its own, in Rust">
-<img src="https://img.shields.io/badge/system%20checks-62-3CC8B4?style=flat-square" alt="62 system checks">
+<img src="https://img.shields.io/badge/system%20checks-100-3CC8B4?style=flat-square" alt="100 system checks">
 <img src="https://img.shields.io/badge/license-MIT%20or%20Apache%202.0-8D93A8?style=flat-square" alt="License: MIT or Apache 2.0">
 <img src="https://img.shields.io/badge/made%20in-Egypt-CE1126?style=flat-square" alt="Made in Egypt">
 </p>
 
-![The IronMind desktop: glossy spheres in soft light over a dark gradient, the clock, the system core with live gauges, a card for a finished job, and the dock](screenshots/desktop.png)
+<p align="center"><img src="docs/assets/demo.gif" alt="A recording of IronMind: neofetch in the terminal, a question answered in Chat, eight agents at work as cards in the Agent Deck, and a network that learns in Neural Lab" width="900"></p>
 
-IronMind starts straight into its own kernel. There is no Linux or Windows underneath. The scheduler, memory, drivers, file system, shell, desktop and language-model engine are about 34,000 lines of Rust written for it.
+<p align="center"><sub>Recorded inside IronMind, running in a virtual machine on a laptop. The answers come from a model on the same laptop, with no cloud.</sub></p>
 
-It is built around one idea: **AI work should not need setting up.** Agents share one model by default. Every job has a memory limit. Apps you don't trust run in a sandbox.
+IronMind starts straight into its own kernel. There is no Linux or Windows underneath. The scheduler, memory, drivers, file system, shell, desktop and language-model engine are about 49,000 lines of Rust written for it, and the whole system is one file of 5.4 MB.
+
+It is built around one idea: **let AI agents work on your PC, without handing them your PC.**
+
+| 🧠 They share | 🛡️ They are held | 🖥️ You decide |
+|---|---|---|
+| Up to 32 agents on **one** copy of a model | Every program runs cut off from the kernel, with a memory limit | What programs do to your files waits for **your yes** |
 
 > [!IMPORTANT]
-> **IronMind is young** and has only been tested in virtual machines. Do not install it on a PC you depend on.
+> **IronMind is young.** It has only been tested in virtual machines, and nobody outside the project has reviewed its security. Do not install it on a PC you depend on.
 
 ## In numbers
 
-<p align="center"><img src="diagrams/highlights.svg" alt="A chat next to 4 busy programs keeps 95% of its speed, on Linux 49%. 8 agents at once: 101.5 tokens/s, Linux 43.0 as programs of their own. Loading a model: 0.36 s, Linux 0.52 s. A command to 11 machines: 59 ms. A node boots with 96 MB. One chat alone: 36.7 tokens/s, Linux 40.4" width="900"></p>
+<p align="center"><img src="diagrams/highlights.svg" alt="A chat next to 4 busy programs keeps 98% of its speed, on Linux 51%. 8 agents at once: 122 tokens/s, Linux 42 as programs of their own. A program cut off from the rest starts in 2.1 ms, with bubblewrap on Linux in 6.2 ms. A command to 11 machines: 32 ms. A node boots with 96 MB. One chat alone: 38.8 tokens/s, Linux 41.1" width="900"></p>
 
-One laptop, a 0.5B model, the same engine on both sides. Linux still wins when one chat has the whole PC to itself. [Every number, and how it was measured](docs/benchmarks.md).
+One laptop, a 0.5B model, the same engine on both sides. Linux still wins when one chat has the whole PC to itself, and on raw matrix math. [Every number, and how it was measured](docs/benchmarks.md).
 
 ## Try it
 
@@ -49,64 +55,67 @@ You need Rust and QEMU, or only Docker. On Windows, run these inside WSL.
 
 ## What you can do with it
 
-<table>
-<tr><td width="50%" valign="top">
+### 🧠 Run a team of agents
 
-### 🧠 Work with AI
+<table><tr><td width="56%"><img src="screenshots/agents.png" alt="The Agent Deck: eight agents as cards, one larger than the others"></td><td valign="top">
 
+**The screen is the scheduler.** Each agent is a card. Make a card bigger, and its agent gets more of the model.
+
+- Up to 32 agents at once on one copy of a model
 - Chat with Qwen2 and Qwen2.5 models, in a window or the shell
-- Run 8 agents at once on one copy of a model
-- Train small networks and watch them learn
-- Give each job a memory limit and a priority
+- `??` explains why a command failed
+- `iron fix` repairs a failing test, and you approve the change
 
-</td><td width="50%" valign="top">
+</td></tr></table>
 
-### 🛡️ Stay safe
+### 🛡️ Say yes before anything changes
 
-- Run WebAssembly apps in a sandbox, by default
-- Run programs walled off from the kernel
-- Refuse a model file that was swapped or damaged
-- Lose power without losing finished files
+<table><tr><td valign="top">
 
-</td></tr>
-<tr><td valign="top">
+**Programs write to a copy.** Review shows every change. Accept it, or throw it away, all in one step.
 
-### 🔗 Join machines into a team
+- Signed apps ask before they touch a folder, the network or the model
+- A damaged or swapped model file is refused
+- `./iron bench security` attacks the system in more than 35 ways
+- Finished files survive a power cut
 
-- Machines with the same key find each other
-- `tell all <command>` runs it on all of them, encrypted
-- `ask` goes to a machine that has a model
-- A machine without a desktop needs 96 MB
+</td><td width="56%"><img src="screenshots/review.png" alt="Review: what a program changed, waiting for a yes"></td></tr></table>
 
-</td><td valign="top">
+### 🔗 Turn spare machines into a team
 
-### 🖥️ Feel at home
+<table><tr><td width="56%"><img src="screenshots/14-team.png" alt="The desktop with a team of machines and how busy each one is"></td><td valign="top">
 
-- A desktop with 11 apps, up to 4K
-- A shell with 130 commands, pipes and scripts
-- Simple Windows console programs
-- Arabic: joined letters, right to left, its own keyboard
-
-</td></tr>
-</table>
-
-[Everything in it](docs/features.md). A team at work:
+**No server, no setup.** Machines with the same key find each other, and talk encrypted.
 
 ```
 ironmind> tell all run train --mem 8M --wait
-iron-4d02: done: loss 0.047, 255/256 correct, 3586 ms
-iron-4d03: done: loss 0.047, 255/256 correct, 3592 ms
+iron-4d02: done: loss 0.047, 255/256 correct
+iron-4d03: done: loss 0.047, 255/256 correct
 ```
+
+- `ask` goes to a machine that has a model
+- A machine without a desktop needs 96 MB of memory
+
+</td></tr></table>
+
+### 🖥️ And work in it
+
+- **16 apps** in nine workspaces, up to 4K: an editor with tabs, Files, Review, Builds, Monitor, Music and more
+- **140 commands** in the shell, with Git, pipes, scripts and Tab completion
+- **Projects** built on a PC you choose, and run here in the sandbox
+- **Simple Windows console programs**, without Windows
+- **Arabic**: joined letters, right to left, its own keyboard
+
+[Everything in it](docs/features.md).
 
 <details>
 <summary><b>See more screens</b></summary>
 
 | | |
 |---|---|
-| ![The shell running neofetch, with a card for a finished training job](screenshots/shell.png) | ![Chat answering a question with a language model](screenshots/9-chat.png) |
-| ![Neural Lab after training](screenshots/3-trained.png) | ![The Benchmark app](screenshots/benchmark.png) |
-| ![Files and Editor](screenshots/4-editor.png) | ![Music playing](screenshots/7-music.png) |
-| ![The desktop with a team of machines](screenshots/14-team.png) | ![The launcher: a search box, every app, and the power buttons](screenshots/launcher.png) |
+| ![Chat answering a question with a language model](screenshots/9-chat.png) | ![An app asks before it may read a folder](screenshots/question.png) |
+| ![Neural Lab after training](screenshots/3-trained.png) | ![Files and Editor](screenshots/4-editor.png) |
+| ![Music playing](screenshots/7-music.png) | ![The launcher: a search box and every app](screenshots/2-menu.png) |
 | ![The terminal in Arabic](screenshots/arabic-terminal.png) | ![The launcher in Arabic](screenshots/arabic-menu.png) |
 
 </details>
@@ -117,7 +126,7 @@ iron-4d03: done: loss 0.047, 255/256 correct, 3592 ms
 
 - **Programs run apart.** Each native program sees only its own memory. If it crashes, only that job ends.
 - **Jobs wait their turn.** A job starts when its whole memory limit fits, so a running job never waits for memory.
-- **One model, many agents.** One pass over the weights moves up to 8 agents forward.
+- **One model, many agents.** One pass over the weights moves up to 8 agents forward, and up to 32 take turns.
 
 [Architecture](docs/architecture.md) goes deeper: starting up, tasks, memory, a model answering, and the plan for GPUs.
 
@@ -125,34 +134,40 @@ iron-4d03: done: loss 0.047, 255/256 correct, 3592 ms
 
 | | IronMind | Linux | |
 |---|---|---|---|
-| Chat next to 4 busy programs | **40.5 tokens/s** | 21.8, or 40.3 with `nice` | 🟠 IronMind |
-| 8 agents, one model | **101.5 tokens/s** | 43.0 as 8 programs, 97.0 as one | 🟠 IronMind |
-| Load a model from disk | **0.36 s** | 0.52 s | 🟠 IronMind |
-| Matrix product, all cores | **419 GFLOPS** | 362 GFLOPS | 🟠 IronMind |
-| SHA-256, ChaCha20, memory speed | within 5% | within 5% | ⚪ Even |
-| CRC-32 checksums | 113 GB/s | **126 GB/s** | 🔵 Linux |
-| One chat, alone | 36.7 tokens/s | **40.4 tokens/s** | 🔵 Linux |
+| 8 agents, a program each on Linux | **122 tokens/s** | 42 | 🟠 IronMind |
+| Chat next to 4 busy programs | **41.3 tokens/s** | 23.0 as it comes | 🟠 IronMind |
+| Start a program that is cut off | **2.1 ms** | 6.2 with bubblewrap, 565 with Docker | 🟠 IronMind |
+| Load a model from disk | **0.33 s** | 0.97 s | 🟠 IronMind |
+| The same chat, Linux tuned with `nice` | 41.3 tokens/s | 41.5 | ⚪ Even |
+| 8 agents, one batched program on Linux | 122 tokens/s | 118 | ⚪ Even |
+| SHA-256, ChaCha20, memory speed | within 6% | slightly ahead | ⚪ Even |
+| 32 agents, one batched program on Linux | 135 tokens/s | **142** | 🔵 Linux |
+| One chat, alone | 38.8 tokens/s | **41.1** | 🔵 Linux |
+| Matrix product, all cores | 359 GFLOPS | **396** | 🔵 Linux |
+| CRC-32 checksums | 113 GB/s | **140** | 🔵 Linux |
+| Start a plain program, not cut off | — | **0.7 ms** | 🔵 Linux |
 
-Runs vary by about 10%. Windows is not measured yet. [Benchmarks](docs/benchmarks.md) has the methods, the commands to repeat them, and how IronMind got faster round by round.
+The same Rust code runs on both, on one laptop, and runs vary by 10 to 20%. Windows is not measured yet. [Benchmarks](docs/benchmarks.md) has the methods, the commands to repeat them, and how IronMind got faster round by round.
 
 ## Where it goes next
 
-<p align="center"><img src="diagrams/roadmap.svg" alt="The plan in five steps. 0 Measure: a command for every number. 1 Feel: a key reaches the screen in 4 ms. 2 Agents: 32 at once. 3 Swarm: agents on several PCs. 4 Mixed work: the screen is the scheduler" width="900"></p>
+<p align="center"><img src="diagrams/roadmap.svg" alt="The plan in five steps. Built: 0 Measure, a command for every number. 1 Feel, keys show within a frame. 2 Agents, 32 at once. 4 Mixed work, the screen is the scheduler. Next: 3 Swarm, agents on several PCs" width="900"></p>
 
-**The big idea: the screen is the scheduler.** Make an agent's card bigger, and the model engine gives it more of the model. It is planned, not built. Two web searches turned up no other system that does this, and it has to pass a benchmark before we claim it works.
+**The big idea: the screen is the scheduler.** Make an agent's card bigger, and the model engine gives it more of the model. This works now: in the system test, a card with four shares gets more words than any other. Two web searches turned up no other system that does this.
 
 - [x] Programs in user mode, cut off from the kernel
-- [x] 8 agents on one copy of a model
+- [x] 32 agents on one copy of a model, with shares
 - [x] All processor cores
 - [x] Windows console programs
 - [x] Network, and teams of machines
+- [x] Changes that wait for your yes, Git, and projects built on another PC
+- [x] Signed packages, and windows for sandboxed apps
 - [ ] Faster than Linux on one chat
-- [ ] 32 agents at once
-- [ ] App windows for sandboxed apps
 - [ ] Real PCs, with an installer
-- [ ] GPUs, packages, ARM64, and Rattle
+- [ ] A second look at the security by someone else
+- [ ] GPUs, ARM64, and Rattle
 
-[Roadmap and limits](docs/roadmap.md) has the details and what does not work yet. The reasoning is in the [council report](docs/council-report.md) and the [interface and speed plan](docs/interface-and-speed-plan.md).
+[Roadmap and limits](docs/roadmap.md) has the details and what does not work yet. The reasoning is in the [council report](docs/council-report.md), the [interface and speed plan](docs/interface-and-speed-plan.md), the [developer desktop plan](docs/developer-desktop-plan.md) and the [security and AI benchmarks](docs/security-and-ai-benchmarks.md).
 
 ## Join in
 
@@ -185,7 +200,7 @@ Keep changes small, add a test, and bring numbers with speed claims. [CONTRIBUTI
 | [Teams of machines](docs/teams.md) | [Council report](docs/council-report.md) |
 | [Windows programs](docs/windows.md) | [Interface and speed plan](docs/interface-and-speed-plan.md) |
 | [العربية](docs/arabic.md) | [Developer desktop plan](docs/developer-desktop-plan.md) |
-| [Contributing](CONTRIBUTING.md) | |
+| [Contributing](CONTRIBUTING.md) | [Security and AI benchmarks](docs/security-and-ai-benchmarks.md) |
 
 ## Credits
 

@@ -61,6 +61,11 @@ impl Blocks {
         true
     }
 
+    /// Entries in the lists.
+    pub fn count(&self) -> usize {
+        self.free.len() + self.used.len()
+    }
+
     /// Bytes not given out.
     pub fn available(&self) -> usize {
         self.free.values().sum()

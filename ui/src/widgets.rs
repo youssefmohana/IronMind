@@ -1,10 +1,12 @@
 //! What sits on the desktop itself: a large clock with a greeting, and a card
 //! for each job that ends, which goes away by itself after a few seconds.
 
+use crate::theme::{paint, theme, DARK};
 use crate::arabic::{self, tr};
 use crate::canvas::{Color, Font, Rect};
 use crate::clock::date;
-use crate::desktop::{theme, Action, Ui};
+use crate::desktop::{Action, Ui};
+use crate::wallpaper::Backdrop;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,8 +22,25 @@ const CARD_H: i32 = 62;
 pub struct Toast {
     pub title: String,
     pub body: String,
-    color: Color,
+    end: End,
     until_ms: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl End {
+    fn color(self) -> Color {
+        match self {
+            End::Done => theme().teal,
+            End::Failed => theme().red,
+            End::Stopped => theme().accent,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -36,10 +55,10 @@ impl Toasts {
         let Some(rest) = message.strip_prefix("[job ") else { return false };
         let Some((id, rest)) = rest.split_once("] ") else { return false };
         let (state, body) = rest.split_once(' ').unwrap_or((rest, ""));
-        let (what, color) = match state {
-            "done" => ("finished", theme::TEAL),
-            "failed" => ("failed", theme::RED),
-            "stopped" => ("was stopped", theme::ACCENT),
+        let (what, end) = match state {
+            "done" => ("finished", End::Done),
+            "failed" => ("failed", End::Failed),
+            "stopped" => ("was stopped", End::Stopped),
             _ => return false,
         };
         if id.parse::<u32>().is_err() {
@@ -49,7 +68,7 @@ impl Toasts {
         if self.list.len() == MOST {
             self.list.remove(0);
         }
-        self.list.push(Toast { title, body: body.into(), color, until_ms: now_ms + SHOWN_MS });
+        self.list.push(Toast { title, body: body.into(), end, until_ms: now_ms + SHOWN_MS });
         true
     }
 
@@ -67,23 +86,28 @@ impl Toasts {
     }
 }
 
-pub fn draw_toasts(ui: &mut Ui, toasts: &Toasts, top: i32, glass: &[Color]) {
+/// Where cards can be, with their shadows.
+pub fn toast_area(w: i32, top: i32) -> Rect {
+    Rect::new(w - CARD_W - 16, top + 10, CARD_W, MOST as i32 * (CARD_H + 10)).inset(-20)
+}
+
+pub fn draw_toasts(ui: &mut Ui, toasts: &Toasts, top: i32, glass: &Backdrop) {
     let w = ui.canvas.w;
     for (k, (i, t)) in toasts.list.iter().enumerate().rev().enumerate() {
         let r = Rect::new(w - CARD_W - 16, top + 10 + k as i32 * (CARD_H + 10), CARD_W, CARD_H);
         let hover = ui.hovers(Action::Dismiss(i));
         ui.canvas.shadow(r, 18, 120);
-        ui.canvas.glass(r, 16, glass, theme::PANEL, if hover { 200 } else { 215 });
-        ui.canvas.outline(r, 16, t.color, if hover { 200 } else { 110 });
+        ui.canvas.glass(r, 16, glass, theme().panel, if hover { 200 } else { 215 });
+        ui.canvas.outline(r, 16, t.end.color(), if hover { 200 } else { 110 });
         // A light in the job's color, with a mark for how it ended.
         let (cx, cy) = (r.x + 30, r.y + CARD_H / 2);
-        ui.canvas.disc(cx * 16, cy * 16, 15 * 16, t.color);
+        ui.canvas.disc(cx * 16, cy * 16, 15 * 16, t.end.color());
         let (x, y) = (cx * 16, cy * 16);
-        let ink = theme::WELL;
-        if t.color == theme::TEAL {
+        let ink = theme().well;
+        if t.end == End::Done {
             ui.canvas.line((x - 80, y), (x - 24, y + 56), 30, ink);
             ui.canvas.line((x - 24, y + 56), (x + 80, y - 56), 30, ink);
-        } else if t.color == theme::RED {
+        } else if t.end == End::Failed {
             ui.canvas.line((x - 60, y - 60), (x + 60, y + 60), 30, ink);
             ui.canvas.line((x - 60, y + 60), (x + 60, y - 60), 30, ink);
         } else {
@@ -91,8 +115,8 @@ pub fn draw_toasts(ui: &mut Ui, toasts: &Toasts, top: i32, glass: &[Color]) {
             ui.canvas.fill(Rect::new(cx + 2, cy - 6, 3, 12), ink);
         }
         let room = CARD_W - 70;
-        ui.canvas.text(r.x + 56, r.y + 12, &Font::Bold.fit(&t.title, room), theme::TEXT, Font::Bold);
-        ui.canvas.text(r.x + 56, r.y + 34, &Font::Small.fit(&t.body, room), theme::DIM, Font::Small);
+        ui.canvas.text(r.x + 56, r.y + 12, &Font::Bold.fit(&t.title, room), theme().text, Font::Bold);
+        ui.canvas.text(r.x + 56, r.y + 34, &Font::Small.fit(&t.body, room), theme().dim, Font::Small);
         ui.hit(r, Action::Dismiss(i));
     }
 }
@@ -128,25 +152,25 @@ pub fn draw_clock(ui: &mut Ui, r: Rect, time: u64) {
     let c = &mut ui.canvas;
     // Each line twice, a dark copy a little lower first, so it reads on any wallpaper.
     let lines = [
-        (r.y, tr(greeting(time)), theme::CYAN, Font::Bold),
-        (r.y + 24, clock.as_str(), 0xFFFFFF, Font::Huge),
-        (r.y + 36 + Font::Huge.height(), day.as_str(), theme::TEXT, Font::Large),
+        (r.y, tr(greeting(time)), DARK.cyan, Font::Bold),
+        (r.y + 24, clock.as_str(), paint::WHITE, Font::Huge),
+        (r.y + 36 + Font::Huge.height(), day.as_str(), DARK.text, Font::Large),
     ];
     let mut end = r.x;
     for (y, text, color, font) in lines {
-        c.text(r.x + 2, y + 2, text, 0x000000, font);
+        c.text(r.x + 2, y + 2, text, paint::BLACK, font);
         let e = c.text(r.x, y, text, color, font);
         if font == Font::Huge {
             end = e;
         }
     }
-    c.fill(Rect::new(r.x + 2, r.y + 28 + Font::Huge.height(), (end - r.x).max(40), 2), theme::ACCENT);
+    c.fill(Rect::new(r.x + 2, r.y + 28 + Font::Huge.height(), (end - r.x).max(40), 2), DARK.accent);
     // A status line, as on a heads-up display.
     let y = r.y + 46 + Font::Huge.height() + Font::Large.height();
-    c.disc((r.x + 6) * 16, (y + 8) * 16, 4 * 16, theme::TEAL);
-    c.ring(r.x + 6, y + 8, 6, 7, 0, 3600, (theme::TEAL, theme::TEAL), 90);
-    c.text(r.x + 19, y + 1, tr("All systems online"), 0x000000, Font::Small);
-    c.text(r.x + 18, y, tr("All systems online"), theme::TEAL, Font::Small);
+    c.disc((r.x + 6) * 16, (y + 8) * 16, 4 * 16, DARK.teal);
+    c.ring(r.x + 6, y + 8, 6, 7, 0, 3600, (DARK.teal, DARK.teal), 90);
+    c.text(r.x + 19, y + 1, tr("All systems online"), paint::BLACK, Font::Small);
+    c.text(r.x + 18, y, tr("All systems online"), DARK.teal, Font::Small);
 }
 
 /// Machines shown at once; the rest is counted.
@@ -165,30 +189,30 @@ pub fn draw_team(ui: &mut Ui, r: Rect, team: &[crate::AgentRow]) {
         return;
     }
     let c = &mut ui.canvas;
-    c.text(r.x + 1, r.y + 1, tr("Team"), 0x000000, Font::Bold);
-    c.text(r.x, r.y, tr("Team"), theme::CYAN, Font::Bold);
+    c.text(r.x + 1, r.y + 1, tr("Team"), paint::BLACK, Font::Bold);
+    c.text(r.x, r.y, tr("Team"), DARK.cyan, Font::Bold);
     for (i, m) in team.iter().take(MACHINES).enumerate() {
         let y = r.y + 24 + i as i32 * MACHINE_H;
-        let color = if m.busy { theme::ACCENT } else { theme::TEAL };
+        let color = if m.busy { DARK.accent } else { DARK.teal };
         c.disc((r.x + 6) * 16, (y + 8) * 16, 4 * 16, color);
         if m.thinks {
             // A halo around machines with a language model.
-            c.ring(r.x + 6, y + 8, 6, 8, 0, 3600, (theme::VIOLET, theme::VIOLET), 220);
+            c.ring(r.x + 6, y + 8, 6, 8, 0, 3600, (DARK.violet, DARK.violet), 220);
         }
         let name = Font::Small.fit(&m.name, 118);
-        c.text(r.x + 21, y + 1, &name, 0x000000, Font::Small);
-        c.text(r.x + 20, y, &name, if i == 0 { 0xFFFFFF } else { theme::TEXT }, Font::Small);
+        c.text(r.x + 21, y + 1, &name, paint::BLACK, Font::Small);
+        c.text(r.x + 20, y, &name, if i == 0 { paint::WHITE } else { DARK.text }, Font::Small);
         let bar = Rect::new(r.x + 145, y + 6, 90, 5);
-        c.round_tint(bar, 2, 0xFFFFFF, 34);
+        c.round_tint(bar, 2, paint::WHITE, 34);
         let used = bar.w * m.load.min(100) as i32 / 100;
         if used > 0 {
             c.round(Rect::new(bar.x, bar.y, used.max(5), bar.h), 2, color);
         }
-        c.text(bar.right() + 10, y, &format!("{}%", m.load), theme::DIM, Font::Small);
+        c.text(bar.right() + 10, y, &format!("{}%", m.load), DARK.dim, Font::Small);
     }
     if team.len() > MACHINES {
         let more = format!("+{}", team.len() - MACHINES);
-        c.text(r.x + 20, r.y + 24 + MACHINES as i32 * MACHINE_H, &more, theme::DIM, Font::Small);
+        c.text(r.x + 20, r.y + 24 + MACHINES as i32 * MACHINE_H, &more, DARK.dim, Font::Small);
     }
 }
 

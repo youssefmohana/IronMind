@@ -4,7 +4,7 @@
 <text x="32" y="46" font-size="22" fill="#e8ecf4" font-weight="600" text-anchor="start">Many machines, one team</text>
 <text x="32" y="70" font-size="13" fill="#8a94ab" font-weight="400" text-anchor="start">No server: each machine finds the others by itself, gives them work and takes work from them.</text>
 <rect x="32" y="92" width="316" height="300" rx="12" fill="#171e2e" stroke="#4fd1c5" stroke-opacity="0.55"/>
-<text x="48" y="116" font-size="12" fill="#4fd1c5" font-weight="600" text-anchor="start">DESKTOP · 4.1 MB · iron-4d01</text>
+<text x="48" y="116" font-size="12" fill="#4fd1c5" font-weight="600" text-anchor="start">DESKTOP · 5.4 MB · iron-4d01</text>
 <rect x="52" y="130" width="276" height="62" rx="10" fill="#4fd1c5" opacity="0.35" filter="url(#glow)"/>
 <rect x="52" y="130" width="276" height="62" rx="10" fill="#171e2e"/>
 <rect x="52" y="130" width="276" height="62" rx="10" fill="#4fd1c5" fill-opacity="0.12" stroke="#4fd1c5" stroke-opacity="0.8"/>
@@ -22,7 +22,7 @@
 <text x="66" y="326" font-size="13" fill="#e8ecf4" font-weight="600" text-anchor="start">ask What is a mutex?</text>
 <text x="66" y="343" font-size="11" fill="#8a94ab" font-weight="400" text-anchor="start">the one with a language model</text>
 <rect x="600" y="92" width="348" height="92" rx="12" fill="#171e2e" stroke="#63b3ed" stroke-opacity="0.55"/>
-<text x="616" y="116" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">NODE · 2.8 MB · iron-4d02</text>
+<text x="616" y="116" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">NODE · 3.8 MB · iron-4d02</text>
 <rect x="616" y="126" width="152" height="46" rx="10" fill="#171e2e"/>
 <rect x="616" y="126" width="152" height="46" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
 <rect x="616" y="134" width="4" height="30" rx="2" fill="#63b3ed"/>
@@ -36,7 +36,7 @@
 <path d="M352,148 L596,132" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <path d="M596,154 L354,170" stroke="#68d391" stroke-width="1.6" fill="none" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
 <rect x="600" y="196" width="348" height="92" rx="12" fill="#171e2e" stroke="#63b3ed" stroke-opacity="0.55"/>
-<text x="616" y="220" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">NODE · 2.8 MB · iron-4d03</text>
+<text x="616" y="220" font-size="12" fill="#63b3ed" font-weight="600" text-anchor="start">NODE · 3.8 MB · iron-4d03</text>
 <rect x="616" y="230" width="152" height="46" rx="10" fill="#171e2e"/>
 <rect x="616" y="230" width="152" height="46" rx="10" fill="#63b3ed" fill-opacity="0.12" stroke="#63b3ed" stroke-opacity="0.8"/>
 <rect x="616" y="238" width="4" height="30" rx="2" fill="#63b3ed"/>
@@ -50,7 +50,7 @@
 <path d="M352,236 L596,236" stroke="#8a94ab" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 <path d="M596,258 L354,258" stroke="#68d391" stroke-width="1.6" fill="none" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
 <rect x="600" y="300" width="348" height="92" rx="12" fill="#171e2e" stroke="#a78bfa" stroke-opacity="0.55"/>
-<text x="616" y="324" font-size="12" fill="#a78bfa" font-weight="600" text-anchor="start">NODE · 2.8 MB · iron-4d04</text>
+<text x="616" y="324" font-size="12" fill="#a78bfa" font-weight="600" text-anchor="start">NODE · 3.8 MB · iron-4d04</text>
 <rect x="616" y="334" width="152" height="46" rx="10" fill="#171e2e"/>
 <rect x="616" y="334" width="152" height="46" rx="10" fill="#a78bfa" fill-opacity="0.12" stroke="#a78bfa" stroke-opacity="0.8"/>
 <rect x="616" y="342" width="4" height="30" rx="2" fill="#a78bfa"/>

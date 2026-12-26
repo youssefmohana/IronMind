@@ -18,6 +18,7 @@ fn main() -> i32 {
         rt::println!("{s}");
         let text = alloc::format!("{}\t{}", s.name, s.unit);
         let security = (s.area == bench::Area::Security) as u64;
+        // SAFETY: the call reads `text`.
         unsafe { rt::syscall(rt::call::SCORE, text.as_ptr() as u64, text.len() as u64, s.milli, security) };
     });
     let f = scores[0].milli;

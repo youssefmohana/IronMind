@@ -10,7 +10,11 @@ description = "One AI and security benchmark that runs the same code on RustOS a
 ai = { path = "../ai" }
 fs = { path = "../fs" }
 llm = { path = "../llm" }
+seal = { path = "../seal" }
 sh = { path = "../sh" }
 
 [dev-dependencies]
 ai = { path = "../ai", features = ["std"] }
+pe = { path = "../pe" }
+team = { path = "../team" }
+wasm = { path = "../wasm" }

@@ -152,6 +152,43 @@ def system(p, back):
     p.shape(gear(28, 28, 18)); p.dot(28, 28, 6.2, back)
 
 
+def deck(p, back):
+    p.box(10, 11, 33, 33, 4); p.box(37, 11, 46, 20, 3); p.box(37, 24, 46, 33, 3)
+    p.box(10, 37, 19, 46, 3); p.box(23, 37, 32, 46, 3); p.box(36, 37, 45, 46, 3)
+    p.box(14, 15, 29, 29, 2, back); p.dot(21.5, 22, 3.5)
+
+
+def review(p, back):
+    p.line([(12, 16), (30, 16)]); p.line([(12, 26), (25, 26)]); p.line([(12, 36), (20, 36)])
+    p.line([(26, 37), (33, 44), (46, 24)], 5)
+
+
+def swarm(p, back):
+    for x, y in [(28, 28), (28, 11), (13, 20), (13, 37), (28, 45), (43, 37), (43, 20)]:
+        r = 7 if (x, y) == (28, 28) else 5
+        if r == 5:
+            p.line([(28, 28), (x, y)], 1.6)
+        p.d.polygon([v for a in range(6) for v in p.at(x + r * math.sin(a * math.pi / 3), y - r * math.cos(a * math.pi / 3))], WHITE)
+
+
+def apps(p, bg):  # four tiles, one of them held under a glass
+    for x, y in ((14, 14), (31, 14), (14, 31)):
+        p.d.rounded_rectangle(p.at(x, y, x + 12, y + 12), 3 * p.k, WHITE)
+    p.d.ellipse(p.at(30, 30, 41, 41), outline=WHITE, width=round(3 * p.k))
+    p.d.line(p.at(40, 40, 45, 45), WHITE, round(3.5 * p.k))
+
+
+def builds(p, bg):  # a hammer
+    p.d.rounded_rectangle(p.at(13, 13, 35, 23), 3 * p.k, WHITE)
+    p.d.line(p.at(27, 22, 42, 45), WHITE, round(5 * p.k))
+
+
+def guest(p, bg):  # a box that is closed on all sides
+    p.d.line(p.at(28, 12, 43, 20, 43, 37, 28, 45, 13, 37, 13, 20, 28, 12), WHITE, round(3 * p.k), joint="curve")
+    p.d.line(p.at(13, 20, 28, 28, 43, 20), WHITE, round(3 * p.k), joint="curve")
+    p.d.line(p.at(28, 28, 28, 45), WHITE, round(3 * p.k))
+
+
 APPS = [  # in the order of `App` in desktop.rs
     (terminal, (255, 138, 76), (214, 72, 30)),
     (chat, (167, 139, 250), (109, 74, 224)),
@@ -164,6 +201,12 @@ APPS = [  # in the order of `App` in desktop.rs
     (calculator, (255, 190, 75), (240, 146, 14)),
     (clock, (112, 214, 133), (33, 158, 88)),
     (system, (160, 190, 230), (84, 110, 160)),
+    (deck, (110, 235, 245), (20, 140, 170)),
+    (review, (200, 175, 255), (120, 80, 220)),
+    (swarm, (130, 230, 200), (20, 140, 120)),
+    (apps, (150, 200, 255), (60, 110, 210)),
+    (builds, (245, 200, 90), (190, 110, 20)),
+    (guest, (255, 205, 130), (190, 120, 40)),
 ]
 
 
@@ -233,10 +276,10 @@ save("logo64.rgba", logo(64))
 save("logo40.rgba", logo(40))
 
 if len(sys.argv) > 2:  # a picture of everything, to look at
-    sheet = Image.new("RGBA", (920, 400), (24, 26, 40, 255))
+    sheet = Image.new("RGBA", (1400, 400), (24, 26, 40, 255))
     for i, a in enumerate(APPS):
         sheet.alpha_composite(icon(*a, 56), (10 + i * 60, 10))
         sheet.alpha_composite(icon(*a, 24), (10 + i * 60, 80))
-    sheet.alpha_composite(logo(300), (610, 5))
+    sheet.alpha_composite(logo(300), (1090, 5))
     sheet.alpha_composite(logo(28), (10, 120))
     sheet.save(sys.argv[2])

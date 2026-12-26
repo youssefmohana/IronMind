@@ -167,6 +167,34 @@ fn too_many_files_is_refused_cleanly() {
 }
 
 #[test]
+fn files_stop_before_memory_does() {
+    let mut fs = format(4096);
+    fs.write("old", b"1").unwrap();
+    fs.spare = 100_000;
+    let fill = |fs: &mut Fs<Mem>| (0..).find_map(|n| fs.make_dir(&format!("{n:0>100}")).err().map(|e| (n, e))).unwrap();
+    // With a smaller table less is left over, so the caller says so each time.
+    let (live, error) = fill(&mut fs);
+    assert_eq!(error, Error::NoMemory);
+    assert!((20..200).contains(&live), "{live}");
+    // Deleting goes on.
+    fs.remove("old").unwrap();
+    fs.spare = 60_000;
+    assert_eq!(fs.hold("too large", ROOT), Err(Error::NoMemory));
+    // Held changes stop as well, and can be dropped.
+    fs.spare = 1_000_000;
+    let id = fs.hold("many", ROOT).unwrap();
+    let (held, error) = fs.within(id, |fs| Ok((live..).find_map(|n| fs.make_dir(&format!("{n:0>100}")).err().map(|e| (n, e))).unwrap())).unwrap();
+    assert_eq!(error, Error::NoMemory);
+    assert!(held < 5000, "{held}");
+    assert_eq!(fs.accept(id, ROOT).map_err(|r| r.why), Err(Error::NoMemory));
+    assert_eq!(fs.changes(id), Err(Error::NoMemory));
+    fs.discard(id, None).unwrap();
+    fs.spare = 50_000;
+    assert_eq!(fs.list(""), Err(Error::NoMemory));
+    assert_eq!(mount(fs.into_disk()).unwrap().list("").unwrap().len(), live);
+}
+
+#[test]
 fn other_disks_are_recognised_as_foreign() {
     assert_eq!(mount(Mem::new(256)).err(), Some(Error::NotFormatted));
     let mut disk = Mem::new(256);
@@ -497,4 +525,188 @@ fn folded_crc_matches_bit_by_bit() {
         c.add(piece);
     }
     assert_eq!(!c.0, slow(&data));
+}
+
+/// Files and folders of `fs` as `held` changes have them.
+fn contents_within(fs: &mut Fs<Mem>, id: u32) -> Vec<(String, Option<Vec<u8>>)> {
+    fs.within(id, |fs| Ok(contents(fs))).unwrap()
+}
+
+#[test]
+fn held_changes_show_only_to_their_maker() {
+    let mut fs = format(256);
+    fs.make_dir("src").unwrap();
+    fs.write("src/a", b"one").unwrap();
+    fs.write("src/b", b"two").unwrap();
+    let before = contents(&mut fs);
+    let id = fs.hold("test", ROOT).unwrap();
+    fs.within(id, |fs| {
+        fs.write("src/a", b"ONE")?;
+        fs.remove("src/b")?;
+        fs.make_dir("src/new")?;
+        fs.write("src/new/c", &pattern(9000, 5))?;
+        fs.rename("src/new", "src/newer")
+    })
+    .unwrap();
+    assert_eq!(contents(&mut fs), before);
+    assert_eq!(fs.within(id, |fs| get(fs, "src/a")).unwrap(), b"ONE");
+    assert_eq!(fs.read_before(id, "/src/a").unwrap(), b"one");
+    let paths: Vec<String> = fs.changes(id).unwrap().into_iter().map(|c| c.path).collect();
+    assert_eq!(paths, ["src/a", "src/b", "src/newer", "src/newer/c"]);
+    assert_eq!(fs.held()[0].changes, 4);
+
+    let wanted = contents_within(&mut fs, id);
+    assert_eq!(fs.accept(id, ROOT), Ok(4));
+    assert_eq!(contents(&mut fs), wanted);
+    assert_eq!(fs.accept(id, ROOT).unwrap_err().why, Error::NotHeld);
+    let mut again = mount(fs.into_disk()).unwrap();
+    assert_eq!(contents(&mut again), wanted);
+}
+
+#[test]
+fn many_held_files_need_one_commit() {
+    let mut fs = format(2048);
+    fs.disk.log.borrow_mut().clear();
+    let id = fs.hold("copy", ROOT).unwrap();
+    fs.within(id, |fs| (0..500).try_for_each(|i| fs.write(&format!("f{i}"), &pattern(5000, i)))).unwrap();
+    assert_eq!(fs.accept(id, ROOT), Ok(500));
+    let flushes = fs.disk.log.borrow().iter().filter(|o| matches!(o, Op::Flush)).count();
+    assert_eq!(flushes, 2);
+}
+
+#[test]
+fn accepting_refuses_what_changed_meanwhile() {
+    let mut fs = format(512);
+    for p in ["d", "e"] {
+        fs.make_dir(p).unwrap();
+    }
+    fs.write("a", b"old").unwrap();
+    fs.write("d/x", b"old").unwrap();
+    // The same bytes written again are a change too.
+    let id = fs.hold("edit", ROOT).unwrap();
+    fs.within(id, |fs| fs.write("a", b"mine")).unwrap();
+    fs.write("a", b"old").unwrap();
+    assert_eq!(fs.accept(id, ROOT), Err(Refused { path: "a".into(), why: Error::Exists }));
+    assert_eq!(get(&mut fs, "a").unwrap(), b"old");
+    // Taking the file out leaves the rest acceptable.
+    fs.within(id, |fs| fs.write("b", b"mine")).unwrap();
+    fs.discard(id, Some("/a")).unwrap();
+    assert_eq!(fs.accept(id, ROOT), Ok(1));
+    assert_eq!((get(&mut fs, "a").unwrap(), get(&mut fs, "b").unwrap()), (b"old".to_vec(), b"mine".to_vec()));
+    // A folder that got a new file is not removed under it.
+    let id = fs.hold("rm", ROOT).unwrap();
+    fs.within(id, |fs| fs.remove("d/x").and_then(|_| fs.remove("d"))).unwrap();
+    fs.write("d/y", b"new").unwrap();
+    assert_eq!(fs.accept(id, ROOT).unwrap_err().why, Error::NotEmpty);
+    // A file whose folder is gone has no place.
+    let id = fs.hold("add", ROOT).unwrap();
+    fs.within(id, |fs| fs.write("e/z", b"new")).unwrap();
+    fs.remove("e").unwrap();
+    assert_eq!(fs.accept(id, ROOT).unwrap_err().why, Error::NotDirectory);
+}
+
+#[test]
+fn accepting_needs_the_rights() {
+    let mut fs = format(256);
+    fs.make_dir_as("home", 5, READ).unwrap();
+    fs.write_as("home/a", b"x", 5).unwrap();
+    for (path, bad) in [("home/a", 6), ("home/new", 6), ("top", 5)] {
+        let id = fs.hold("app", 5).unwrap();
+        fs.within(id, |fs| fs.write_as(path, b"y", 5)).unwrap();
+        assert_eq!(fs.accept(id, bad), Err(Refused { path: path.into(), why: Error::Denied }), "{path}");
+        fs.discard(id, None).unwrap();
+    }
+    let id = fs.hold("app", 5).unwrap();
+    fs.within(id, |fs| fs.make_dir_as("home/d", 5, READ).and_then(|_| fs.write_as("home/d/f", b"y", 5))).unwrap();
+    assert_eq!(fs.accept(id, 5), Ok(2));
+}
+
+#[test]
+fn discarding_gives_the_space_back() {
+    let mut fs = format(256);
+    fs.write("a", &pattern(20 * BLOCK, 1)).unwrap();
+    let (used, total) = fs.usage();
+    let id = fs.hold("big", ROOT).unwrap();
+    // Written again and again, it needs the space of one only.
+    for i in 0..40 {
+        fs.within(id, |fs| fs.write("a", &pattern(40 * BLOCK, i))).unwrap();
+    }
+    // Held changes cannot take the last of the disk from the live files.
+    let rest = (total - used) as usize;
+    assert_eq!(fs.within(id, |fs| fs.write("b", &pattern(rest - 40 * BLOCK, 1))), Err(Error::NoSpace));
+    fs.write("live", &pattern(5 * BLOCK, 2)).unwrap();
+    // What the held work started from stays readable after the live file is gone.
+    fs.remove("a").unwrap();
+    assert_eq!(fs.read_before(id, "a").unwrap(), pattern(20 * BLOCK, 1));
+    fs.write("live2", &pattern(30 * BLOCK, 3)).unwrap();
+    assert_eq!(fs.within(id, |fs| get(fs, "a")).unwrap(), pattern(40 * BLOCK, 39));
+    fs.discard(id, None).unwrap();
+    assert_eq!(fs.usage().0, 35 * BLOCK as u64);
+}
+
+#[test]
+fn a_restored_file_brings_its_folder_back() {
+    let mut fs = format(256);
+    fs.make_dir("d").unwrap();
+    fs.write("d/x", b"1").unwrap();
+    let id = fs.hold("rm", ROOT).unwrap();
+    fs.within(id, |fs| fs.remove("d/x").and_then(|_| fs.remove("d"))).unwrap();
+    fs.discard(id, Some("d/x")).unwrap();
+    assert_eq!(fs.accept(id, ROOT), Ok(0));
+    assert_eq!(get(&mut fs, "d/x").unwrap(), b"1");
+}
+
+#[test]
+fn a_power_cut_accepts_all_or_nothing() {
+    let mut fs = format(512);
+    for i in 0..10 {
+        fs.write(&format!("old{i}"), &pattern(3000, i)).unwrap();
+    }
+    let before = contents(&mut fs);
+    let start = fs.disk.data.clone();
+    fs.disk.log.borrow_mut().clear();
+    let id = fs.hold("work", ROOT).unwrap();
+    fs.within(id, |fs| {
+        for i in 0..30 {
+            fs.write(&format!("new{i}"), &pattern(5000, i))?;
+        }
+        (0..5).try_for_each(|i| fs.remove(&format!("old{i}")))
+    })
+    .unwrap();
+    fs.accept(id, ROOT).unwrap();
+    let after = contents(&mut fs);
+    let log = fs.disk.log.borrow().clone();
+    let (mut old, mut new) = (0, 0);
+    for cut in 0..=log.len() {
+        // Writes since the last flush may each have reached the disk or not.
+        let safe = log[..cut].iter().rposition(|o| matches!(o, Op::Flush)).map_or(0, |i| i + 1);
+        for lost in 0..=(cut - safe).min(6) {
+            let mut disk = Mem::new(512);
+            disk.data.copy_from_slice(&start);
+            for (i, op) in log[..cut].iter().enumerate() {
+                if let Op::Write(b, bytes) = op {
+                    if i < safe || i + lost != cut {
+                        apply(&mut disk.data, *b, bytes);
+                    }
+                }
+            }
+            let now = contents(&mut mount(disk).unwrap());
+            if now == before { old += 1 } else if now == after { new += 1 } else { panic!("a mix after {cut} writes") }
+        }
+    }
+    assert!(old > 30 && new >= 1, "{old} {new}");
+}
+
+#[test]
+fn a_failing_disk_keeps_changes_held() {
+    let mut fs = format(256);
+    fs.write("a", b"old").unwrap();
+    let id = fs.hold("work", ROOT).unwrap();
+    fs.within(id, |fs| fs.write("a", b"new")).unwrap();
+    *fs.disk.life.borrow_mut() = 0;
+    assert_eq!(fs.accept(id, ROOT).unwrap_err().why, Error::Disk);
+    assert_eq!(get(&mut fs, "a").unwrap(), b"old");
+    *fs.disk.life.borrow_mut() = usize::MAX;
+    assert_eq!(fs.accept(id, ROOT), Ok(1));
+    assert_eq!(get(&mut fs, "a").unwrap(), b"new");
 }

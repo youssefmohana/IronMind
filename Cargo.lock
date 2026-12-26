@@ -16,7 +16,11 @@ dependencies = [
  "ai",
  "fs",
  "llm",
+ "pe",
+ "seal",
  "sh",
+ "team",
+ "wasm",
 ]
 
 [[package]]
@@ -110,6 +114,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iron-host"
+version = "0.1.0"
+dependencies = [
+ "seal",
+ "sh",
+ "team",
+]
+
+[[package]]
 name = "kernel"
 version = "0.6.0"
 dependencies = [
@@ -118,7 +131,10 @@ dependencies = [
  "fs",
  "linked_list_allocator",
  "llm",
+ "pack",
+ "panel",
  "pe",
+ "seal",
  "sh",
  "smoltcp",
  "team",
@@ -158,6 +174,18 @@ name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
+
+[[package]]
+name = "pack"
+version = "0.1.0"
+dependencies = [
+ "fs",
+ "seal",
+]
+
+[[package]]
+name = "panel"
+version = "0.1.0"
 
 [[package]]
 name = "pe"
@@ -220,10 +248,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal"
+version = "0.1.0"
+dependencies = [
+ "ai",
+]
+
+[[package]]
 name = "sh"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "pack",
 ]
 
 [[package]]
@@ -278,6 +314,7 @@ dependencies = [
 name = "team"
 version = "0.1.0"
 dependencies = [
+ "seal",
  "sh",
 ]
 
@@ -360,6 +397,7 @@ dependencies = [
  "ai",
  "bench",
  "libm",
+ "panel",
  "sh",
 ]
 

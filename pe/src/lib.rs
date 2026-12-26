@@ -25,6 +25,9 @@ const GUI: u16 = 2;
 const EFI_APPLICATION: u16 = 10;
 const EXECUTABLE: u16 = 0x2;
 const DLL: u16 = 0x2000;
+/// A section's rights.
+const EXECUTE: usize = 0x2000_0000;
+const WRITE: usize = 0x8000_0000;
 const EXPORTS: usize = 0;
 const IMPORTS: usize = 1;
 const RELOCATIONS: usize = 5;
@@ -32,8 +35,19 @@ const THREAD_LOCALS: usize = 9;
 
 struct Section {
     at: usize,
+    size: usize,
     file_at: usize,
     file_size: usize,
+    write: bool,
+    execute: bool,
+}
+
+/// A piece of a laid-out program and what the program may do with it.
+pub struct Part {
+    pub at: usize,
+    pub size: usize,
+    pub write: bool,
+    pub execute: bool,
 }
 
 /// A checked program, ready to be laid out.
@@ -136,7 +150,13 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         if !fits || at < headers {
             return Err(bad());
         }
-        sections.push(Section { at, file_at, file_size });
+        let rights = field(36)?;
+        // An empty section may name any place in the file.
+        let file_at = if file_size == 0 { 0 } else { file_at };
+        // Never both: a section that asks for both keeps the right to run.
+        let execute = rights & EXECUTE != 0;
+        let write = rights & WRITE != 0 && !execute;
+        sections.push(Section { at, size: mem_size, file_at, file_size, write, execute });
     }
     Ok(Image { size, entry, base, native, headers, sections, directories })
 }
@@ -158,6 +178,12 @@ pub struct Tls {
 pub const MAX_CALLBACKS: usize = 8;
 
 impl Image {
+    /// The program's pieces. What lies between them, such as the file's headers, may
+    /// only be read.
+    pub fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        self.sections.iter().map(|s| Part { at: s.at, size: s.size, write: s.write, execute: s.execute })
+    }
+
     /// Read the TLS directory of a program laid out at `start` in `mem`, if it has one.
     pub fn tls(&self, mem: &[u8], start: u64) -> Result<Option<Tls>, String> {
         let (at, len) = self.directories[THREAD_LOCALS];
@@ -536,6 +562,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The fuzzer found this one: it stopped the whole system.
+    #[test]
+    fn an_empty_section_may_be_anywhere_in_the_file() {
+        let mut file = hello(MESSAGE);
+        let table = file.windows(6).position(|w| w == b".reloc").unwrap();
+        file[table + 16..table + 20].copy_from_slice(&0u32.to_le_bytes());
+        file[table + 20..table + 24].copy_from_slice(&0xFFFF_0000u32.to_le_bytes());
+        let _ = parse(&file).unwrap().load(&file, &mut vec![0; 0x3000], fake);
+    }
+
+    #[test]
+    fn code_is_never_writable() {
+        // `hello` asks for a section that can be written and run.
+        let file = hello(MESSAGE);
+        let parts: Vec<_> = parse(&file).unwrap().parts().map(|p| (p.at, p.write, p.execute)).collect();
+        assert_eq!(parts, [(0x1000, false, true), (0x2000, false, false)]);
     }
 
     /// `pe/apps/hello.exe` is what `hello` makes. BLESS=1 writes it again.

@@ -14,13 +14,9 @@ use llm::{End, Settings, Step};
 rt::main!(main);
 
 /// Longest question, as the kernel keeps it.
-const QUESTION: usize = 1000;
-/// What `agents` asks, in turn. The benchmark asks Linux the same.
-const AGENT_QUESTIONS: [&str; 3] = [
-    "What is the capital of France?",
-    "Write a Python function that reverses a string.",
-    "Explain what a hash table is in two sentences.",
-];
+const QUESTION: usize = 3000;
+/// Most agents at once, as in the kernel.
+const MOST: usize = 32;
 /// FNV-1a's starting value.
 const FNV: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -34,11 +30,16 @@ mod op {
     pub const STOP: u64 = 5;
     pub const ANSWERED: u64 = 6;
     pub const AGENTS_DONE: u64 = 7;
+    pub const AGENT_NEXT: u64 = 8;
+    pub const AGENT_SHARES: u64 = 9;
+    pub const AGENT_TEXT: u64 = 10;
+    pub const AGENT_ENDED: u64 = 11;
     pub const FORGET: u64 = 2;
     pub const AGENTS: u64 = 3;
 }
 
 fn chat(op: u64, a: u64, b: u64, c: u64) -> u64 {
+    // SAFETY: callers give addresses of this program's own, with their lengths.
     unsafe { rt::syscall(rt::call::CHAT, op, a, b, c).0 }
 }
 
@@ -87,7 +88,7 @@ fn main() -> i32 {
         let (used, limit) = talk.usage();
         let next = chat(op::NEXT, question.as_mut_ptr() as u64, used as u64 | (limit as u64) << 32, 0);
         match next & 0xFF {
-            op::AGENTS => agents(&mut talk, (next >> 8) as usize),
+            op::AGENTS => agents(&mut talk),
             op::FORGET => talk.reset(),
             _ => {
                 let len = ((next >> 8) as usize).min(QUESTION);
@@ -125,46 +126,106 @@ fn answer(talk: &mut llm::Chat, question: &str) {
         chat(op::STOP, 1, 0, 0) == 0
     });
     let rate = if count > 1 { speed(first, count) } else { 0 };
-    let end = match end {
+    chat(op::ANSWERED, count | wait << 32, rate, code(end));
+}
+
+/// Agents that ask at the same time, as the kernel keeps them.
+struct Deck {
+    /// Two bits each, see `agents::shares` in the kernel.
+    shares: u64,
+    /// How many are at work.
+    joined: usize,
+    seats: [Seat; MOST],
+    /// Lines about those that ended, by number, for the end.
+    over: alloc::vec::Vec<(usize, alloc::string::String)>,
+    tokens: u64,
+}
+
+/// What is measured of an agent: when it joined, its first and latest word, the count
+/// of its tokens, and a checksum to compare with the same agent elsewhere.
+#[derive(Clone, Copy)]
+struct Seat {
+    joined: u64,
+    first: u64,
+    last: u64,
+    count: u64,
+    sum: u64,
+}
+
+impl llm::Agents for Deck {
+    fn next(&mut self) -> Option<(usize, alloc::string::String)> {
+        let mut question = [0u8; QUESTION];
+        let next = chat(op::AGENT_NEXT, question.as_mut_ptr() as u64, self.joined as u64, 0);
+        if next == 0 {
+            self.shares = chat(op::AGENT_SHARES, 0, 0, 0);
+            return None;
+        }
+        let (i, len) = ((next >> 8) as usize & 0xFF, ((next >> 16) as usize).min(QUESTION));
+        let i = i.min(MOST - 1);
+        self.joined += 1;
+        self.seats[i] = Seat { joined: rt::micros(), first: 0, last: 0, count: 0, sum: FNV };
+        Some((i, alloc::string::String::from_utf8_lossy(&question[..len]).into_owned()))
+    }
+    fn share(&mut self, i: usize) -> u32 {
+        [0, 1, 2, 4][(self.shares >> (2 * i) & 3) as usize]
+    }
+    fn text(&mut self, i: usize, bytes: &[u8]) -> bool {
+        let s = &mut self.seats[i];
+        s.last = rt::micros() - s.joined;
+        if s.count == 0 {
+            s.first = s.last;
+        }
+        s.count += 1;
+        s.sum = bytes.iter().fold(s.sum, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        self.tokens += 1;
+        chat(op::AGENT_TEXT, i as u64, bytes.as_ptr() as u64, bytes.len() as u64) != 0
+    }
+    fn ended(&mut self, i: usize, end: End) {
+        self.joined -= 1;
+        let s = &self.seats[i];
+        let line = alloc::format!(
+            "[agent {i}] {end:?}, first word after {} ms, done after {} ms, {} tokens, answer {:016x}",
+            s.first / 1000,
+            s.last / 1000,
+            s.count,
+            s.sum
+        );
+        self.over.push((i, line));
+        chat(op::AGENT_ENDED, i as u64, code(end), 0);
+        if self.over.len() == MOST {
+            self.report();
+        }
+    }
+}
+
+impl Deck {
+    fn report(&mut self) {
+        self.over.sort_by_key(|l| l.0);
+        for (_, line) in self.over.drain(..) {
+            rt::println!("{line}");
+        }
+    }
+}
+
+fn code(end: End) -> u64 {
+    match end {
         End::Finished => 0,
         End::Stopped => 1,
         End::Full => 2,
-    };
-    chat(op::ANSWERED, count | wait << 32, rate, end);
+    }
 }
 
-/// Answers `n` of `AGENT_QUESTIONS` at once and logs, per agent, when its first
-/// word came, when it finished and a checksum of its answer, to compare with the
-/// same agents elsewhere.
-fn agents(talk: &mut llm::Chat, n: usize) {
-    const MOST: usize = 8;
-    let n = n.min(MOST);
-    let questions: alloc::vec::Vec<&str> = (0..n).map(|i| AGENT_QUESTIONS[i % AGENT_QUESTIONS.len()]).collect();
+/// Answers all agents, those that join meanwhile too, until none is left.
+fn agents(talk: &mut llm::Chat) {
+    let empty = Seat { joined: 0, first: 0, last: 0, count: 0, sum: FNV };
+    let mut deck = Deck { shares: 0, joined: 0, seats: [empty; MOST], over: alloc::vec::Vec::new(), tokens: 0 };
     let start = rt::micros();
-    let (mut first, mut done, mut count, mut sum) = ([0u64; MOST], [0u64; MOST], [0u64; MOST], [FNV; MOST]);
     // The seed the benchmark gives Linux, so the answers can be compared.
-    let ends = talk.ask_all(&questions, 1, |i, bytes| {
-        let now = rt::micros() - start;
-        if count[i] == 0 {
-            first[i] = now;
-        }
-        (done[i], count[i]) = (now, count[i] + 1);
-        sum[i] = bytes.iter().fold(sum[i], |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        count[i] < 300 && chat(op::STOP, 0, 0, 0) == 0
-    });
+    talk.serve(1, &mut deck);
     let total = (rt::micros() - start).max(1);
-    for i in 0..n {
-        rt::println!(
-            "[agent {i}] {:?}, first word after {} ms, done after {} ms, {} tokens, answer {:016x}",
-            ends[i],
-            first[i] / 1000,
-            done[i] / 1000,
-            count[i],
-            sum[i]
-        );
-    }
-    let tokens: u64 = count.iter().sum();
-    let rate = tokens * 10_000_000 / total;
-    let text = alloc::format!("{n} agents: {tokens} tokens in {} ms, {}.{} tokens/s in all", total / 1000, rate / 10, rate % 10);
+    let n = deck.over.len();
+    deck.report();
+    let rate = deck.tokens * 10_000_000 / total;
+    let text = alloc::format!("{n} agents: {} tokens in {} ms, {}.{} tokens/s in all", deck.tokens, total / 1000, rate / 10, rate % 10);
     chat(op::AGENTS_DONE, text.as_ptr() as u64, text.len() as u64, 0);
 }
